@@ -1,0 +1,44 @@
+# Copied from the Nabrila monorepo by scripts/sync-mirror.mjs; edit it there, not here.
+name: Publish to npm
+
+# A tag such as v0.1.1 publishes that version through npm trusted publishing: npm trusts the OIDC
+# token GitHub issues to this run, so no npm token is stored anywhere, and the package gets a
+# provenance statement that ties it to this commit (OPS-08). npm accepts it only once the package
+# settings name this repository, this workflow file and the npm environment.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org
+          # This job can publish: nothing restored from the Actions cache.
+          package-manager-cache: false
+      - name: The tag names the version in package.json
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      # Trusted publishing needs npm 11.5.1 or newer.
+      - run: npm install --global npm@11.6.2
+      # Yarn comes from the repository itself (.yarn/releases), not from the runner.
+      - run: node .yarn/releases/yarn-4.18.1.cjs install --immutable
+      - run: node .yarn/releases/yarn-4.18.1.cjs npm audit --environment production --severity high
+      - run: node .yarn/releases/yarn-4.18.1.cjs typecheck
+      - run: node .yarn/releases/yarn-4.18.1.cjs test --maxWorkers=2
+      # Builds lib/ once here; the publish below runs no package scripts while it holds the token.
+      - run: node .yarn/releases/yarn-4.18.1.cjs prepare
+      - run: npm pack --dry-run --ignore-scripts
+      - run: npm publish --access public --ignore-scripts

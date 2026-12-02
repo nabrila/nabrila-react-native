@@ -1,0 +1,281 @@
+import { AppState, NativeModules, Platform } from 'react-native';
+import { devScriptUrl, isIgnoredUrl } from './hooks/ignored-urls.ts';
+import { DEFAULT_ENDPOINT, clearSavedEvents, commitOf, type PlatformPorts } from './core/index.ts';
+import { parseUrl } from './core/url.ts';
+import { installConsoleHook } from './hooks/console.ts';
+import { installErrorHook } from './hooks/errors.ts';
+import { installXhrHook } from './hooks/xhr.ts';
+import { afterFirstFrame } from './defer.ts';
+import { flowHost } from './flow/host.ts';
+import { guard, guardAsync, guarded, isOff, reportInternalError, resetGuard, turnOff } from './guard.ts';
+import { session } from './session.ts';
+import { requestOpen } from './flow/open-flow.ts';
+import { subscribeShake } from './shake.ts';
+import { flowCapabilities } from './flow/capabilities.ts';
+import { loadNative } from './native.ts';
+import { createNativePorts } from './native-ports.ts';
+import { nativeViewMark } from './native-view-mark.ts';
+import { nativeReplayOptions } from './replay-options.ts';
+import { NabrilaRuntime } from './runtime.ts';
+import type { NabrilaOptions } from './types.ts';
+
+declare const __DEV__: boolean;
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '10.0.2.2']);
+
+/** Reports go only over `https://`, except a server on this machine in development. */
+export function isAllowedEndpoint(endpoint: string, dev: boolean = __DEV__): boolean {
+  const url = parseUrl(endpoint);
+  if (!url) return false;
+  return url.scheme === 'https' || (dev && url.scheme === 'http' && LOCAL_HOSTS.has(url.host));
+}
+
+/** Time that never jumps when the phone's clock is changed, so a tap and its frame stay in order. */
+function monotonicClock(): () => number {
+  const perf = (globalThis as { performance?: { now(): number } }).performance;
+  const base = Date.now();
+  const start = perf?.now();
+  return () => (perf && start !== undefined ? base + (perf.now() - start) : Date.now());
+}
+
+/** Calls into the native module and lets a missing or failing method pass: never breaks the app. */
+function tryNative(call: () => void): void {
+  try {
+    call();
+  } catch {
+    // Best effort.
+  }
+}
+
+/** Puts the error handler back in front when the app replaced it without chaining. */
+export function ensureHooks(): void {
+  session().errorHook?.ensure();
+}
+
+/** What the start-up does after the first frame; a test replaces it to run it by hand. */
+let deferral: (work: () => void) => (() => void) | void = afterFirstFrame;
+export function setStartDeferral(next: ((work: () => void) => (() => void) | void) | null): void {
+  deferral = next ?? afterFirstFrame;
+}
+
+/**
+ * Deletes every report an earlier build left on the phone, unsent, and the list of sent ones: a
+ * build with the SDK off never keeps a tester's report or its key. Never throws.
+ */
+export async function discardSaved(ports: PlatformPorts): Promise<void> {
+  try {
+    for (const file of await ports.outbox.list())
+      await ports.outbox.remove(file).catch(() => undefined);
+    await ports.storage.remove('loop/sent.json');
+    // The last events the app was switched away with are the tester's too.
+    await clearSavedEvents(ports.storage);
+  } catch {
+    // Nothing saved, or the native side cannot say.
+  }
+}
+
+export async function discardSavedReports(): Promise<void> {
+  try {
+    const runtime = NabrilaRuntime.current;
+    if (runtime) {
+      await runtime.delivery.discardAll();
+      await runtime.sent.delete();
+      return;
+    }
+    const native = loadNative();
+    if (native) await discardSaved(createNativePorts(native));
+  } catch {
+    // Never break the app.
+  }
+}
+
+export function start(options: NabrilaOptions): void {
+  guard(() => startSdk(options), undefined);
+}
+
+function startSdk(options: NabrilaOptions): void {
+  const warn = console.warn.bind(console);
+  const dev = (message: string) => {
+    if (__DEV__) warn(`nabrila: ${message}`);
+  };
+  try {
+    if (typeof options !== 'object' || options === null) return;
+    if (options.enabled !== true) {
+      void discardSavedReports();
+      return;
+    }
+    // Idempotent: a second call (Fast Refresh runs the app's module again) changes nothing. After
+    // the SDK turned itself off it stays off until the app starts again.
+    if (NabrilaRuntime.current || isOff()) return;
+    if (typeof options.appKey !== 'string' || !options.appKey.startsWith('nbr_')) {
+      dev('the appKey must start with nbr_; the SDK stays off.');
+      return;
+    }
+    const endpoint = (options.endpoint ?? DEFAULT_ENDPOINT).replace(/\/+$/, '');
+    if (!isAllowedEndpoint(endpoint)) {
+      dev(`the endpoint must use https:// (${endpoint}); the SDK stays off.`);
+      return;
+    }
+    const native = loadNative();
+    if (!native) {
+      dev('the native module is missing; the SDK stays off.');
+      return;
+    }
+    if (typeof options.commit === 'string' && options.commit !== '' && commitOf(options.commit) === null)
+      dev('the commit must be 7 to 40 hex characters (0-9, a-f); it is left out of the reports.');
+    const network = options.network ?? true;
+    const replayOptions = options.replay?.enabled === false ? null : (options.replay ?? {});
+    const replay = replayOptions ? nativeReplayOptions(replayOptions) : null;
+    const runtime = new NabrilaRuntime({
+      appKey: options.appKey,
+      endpoint,
+      ports: createNativePorts(
+        native,
+        Date.now,
+        () => NabrilaRuntime.current?.buffer.origin ?? null
+      ),
+      appInfo: () => native.appInfo(),
+      platform: Platform.OS === 'ios' || Platform.OS === 'android' ? Platform.OS : 'other',
+      commit: options.commit,
+      shake: options.shake ?? true,
+      replay: replayOptions,
+      keepKeyOnDevice: options.keepKeyOnDevice ?? false,
+      captureBodies: typeof network === 'object' && network.captureBodies === true,
+      now: monotonicClock(),
+      scheduler: { set: (run, ms) => setTimeout(guarded(run), ms), clear: (h) => clearTimeout(h as number) },
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      log: dev,
+      flow: flowCapabilities(native),
+      replayControl: replay
+        ? {
+            // An older native build may lack them: the SDK then records no replay.
+            start: () => tryNative(() => native.startReplay(replay)),
+            stop: () => tryNative(() => native.stopReplay()),
+          }
+        : undefined,
+    });
+    for (const [key, value] of Object.entries(options.context ?? {}))
+      runtime.setContext(key, value);
+    // An older native build may lack it: maps, web views and video are then not marked.
+    tryNative(() => native.setNativeViewMark(...nativeViewMark()));
+    NabrilaRuntime.set(runtime);
+    session().onTrip = shutdown;
+    const unhookNetwork = hook(runtime, network !== false);
+    session().teardown.push(() => tryNative(() => native.stopReplay()));
+    begin(runtime, unhookNetwork);
+  } catch (error) {
+    dev(`could not start: ${String(error)}`);
+    reportInternalError(error);
+    shutdown();
+  }
+}
+
+/**
+ * Applies the server's switch kept from the last answer (even offline), then starts the work that
+ * can wait for the app's first frame. `enabled: false` there behaves like `enabled: false` for
+ * this run, without deleting the reports waiting on the phone; `network: false` takes the
+ * `XMLHttpRequest` patch off.
+ */
+function begin(runtime: NabrilaRuntime, unhookNetwork: () => void): void {
+  void guardAsync(async () => {
+    const sdk = await runtime.config.saved();
+    if (NabrilaRuntime.current !== runtime) return;
+    if (!sdk.enabled) {
+      // Off for this run: no button, hooks or recording. The config is still asked for, after the
+      // first frame, so a later `enabled: true` from the server turns the SDK back on at the next
+      // start; otherwise a remote shutdown would be permanent.
+      const config = runtime.config;
+      turnOff();
+      deferral(() => void guardAsync(() => config.apply(() => undefined), undefined, true));
+      return;
+    }
+    if (!sdk.network) unhookNetwork();
+    const cancel = deferral(() => {
+      if (NabrilaRuntime.current === runtime) guard(() => runtime.start(), undefined);
+    });
+    if (cancel) session().teardown.push(cancel);
+  }, undefined);
+}
+
+/** Installs the hooks; returns the function that takes the network one off. */
+function hook(runtime: NabrilaRuntime, watchNetwork: boolean): () => void {
+  const { teardown } = session();
+  let unhookNetwork = () => {};
+  teardown.push(
+    installConsoleHook((level, message, stack) => runtime.recordLog(level, message, stack))
+  );
+  session().errorHook = installErrorHook((level, message, stack) =>
+    runtime.recordLog(level, message, stack)
+  );
+  teardown.push(() => session().errorHook?.uninstall());
+  if (watchNetwork) {
+    unhookNetwork = installXhrHook({
+        now: () => runtime.now(),
+        session: () => runtime.session,
+        captureBodies: runtime.deps.captureBodies,
+        ignore: (url) =>
+          isIgnoredUrl(url, {
+            endpoint: runtime.deps.endpoint,
+            scriptUrl: devScriptUrl(NativeModules, __DEV__),
+          }),
+        record: (call) => runtime.recordHttp(call),
+      });
+    teardown.push(() => unhookNetwork());
+  }
+  if (runtime.shake) {
+    // A shake opens the report, unless the flow is already open.
+    try {
+      teardown.push(
+        subscribeShake(() => {
+          if (runtime.inFlight === null) {
+            ensureHooks();
+            void requestOpen(runtime);
+          }
+        })
+      );
+    } catch {
+      // An older native build without the sensor: the button still works.
+    }
+  }
+  const subscription = AppState.addEventListener(
+    'change',
+    guarded((state) => {
+      if (state === 'background') {
+        // The system may end the app from here: keep the last events for the next start.
+        void guardAsync(() => runtime.saveEvents(), undefined);
+      }
+      if (state !== 'active') return;
+      ensureHooks();
+      void guardAsync(() => runtime.delivery.drain(), undefined);
+    })
+  );
+  teardown.push(() => subscription.remove());
+  return unhookNetwork;
+}
+
+/**
+ * Undoes everything `start` did and leaves the reports saved on the phone alone. It is what the
+ * SDK does to itself after too many internal errors or when the server turns it off.
+ */
+export function shutdown(): void {
+  // A flow still open is closed: nothing was sent.
+  flowHost.getState().session?.finish({ kind: 'cancelled' });
+  const state = session();
+  for (const undo of state.teardown.reverse()) {
+    try {
+      undo();
+    } catch {
+      // Undoing is best effort.
+    }
+  }
+  state.teardown = [];
+  state.errorHook = null;
+  NabrilaRuntime.current?.dispose();
+  NabrilaRuntime.set(null);
+}
+
+/** `shutdown` and a fresh start of the error count. Not public: the tests and a hot reload use it. */
+export function stop(): void {
+  shutdown();
+  resetGuard();
+}

@@ -1,0 +1,56 @@
+import Foundation
+
+/// A replay written to the attachments folder, ready for `sealToOutbox`.
+struct TakenReplay {
+  let ref: String
+  let bytes: Int
+  let metaJson: String
+}
+
+/// Freezes what the `ReplayRecorder` kept and packs it as the Flutter SDK does: an MP4 from the
+/// shared `VideoEncoder`, or the single JPEGs when the encoder fails, hangs or is not worth
+/// sending. Recording stays paused until the replay is released (`refPrefix` refs), so the screens
+/// of the report are not recorded.
+final class ReplayTaker: @unchecked Sendable {
+  static let refPrefix = "replay-"
+  private static let bitrate = 40_000
+  private static let videoTimeout: TimeInterval = 8
+
+  private let attachments: Attachments
+  /// The encoder is not thread-safe and some phones' encoders hang (reported on HyperOS): one
+  /// serial queue, and a bounded wait after which the report goes out with single frames.
+  private let videoQueue = DispatchQueue(label: "com.nabrila.replay.video", qos: .utility)
+
+  init(attachments: Attachments) {
+    self.attachments = attachments
+  }
+
+  /// Nil when there is nothing to send. `pause` and `resume` are called when it freezes the
+  /// recorder and when it finds nothing to send.
+  func take(
+    frames: [ReplayFrame], budgetBytes: Int, originMs: Int, videoQuality: Double
+  ) throws -> TakenReplay? {
+    if frames.isEmpty { return nil }
+    let origin = originMs > 0 ? originMs : frames[0].atMs
+    let packed = ReplayPacker.pack(frames: frames, originMs: origin, budget: budgetBytes) {
+      jpegs, times, width, height in
+      self.encodeVideo(jpegs, times, width, height, quality: videoQuality)
+    }
+    guard let packed else { return nil }
+    let made = try attachments.create(kind: "replay", ext: packed.isVideo ? "mp4" : "jpegs")
+    try packed.blob.write(to: made.url)
+    return TakenReplay(ref: made.ref, bytes: packed.blob.count, metaJson: packed.metaJson)
+  }
+
+  private func encodeVideo(_ jpegs: [Data], _ times: [Int], _ width: Int, _ height: Int, quality: Double) -> Data? {
+    final class Box: @unchecked Sendable { var data: Data? }
+    let box = Box()
+    let done = DispatchSemaphore(value: 0)
+    videoQueue.async {
+      box.data = try? VideoEncoder.encode(
+        frames: jpegs, times: times, width: width, height: height, bitrate: Self.bitrate, quality: quality)
+      done.signal()
+    }
+    return done.wait(timeout: .now() + Self.videoTimeout) == .success ? box.data : nil
+  }
+}

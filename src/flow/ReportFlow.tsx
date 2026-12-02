@@ -1,0 +1,247 @@
+import { useCallback, useRef, useState } from 'react';
+import {
+  BackHandler,
+  Dimensions,
+  Platform,
+  SafeAreaView,
+  StatusBar,
+  StyleSheet,
+  View,
+} from 'react-native';
+import type { Screenshot, UploadFailure, UploadResult } from '../core/index.ts';
+import type { ReportKind } from '../engine/report-schema.ts';
+import { flowStrings } from '../flow-strings.ts';
+import { MAX_IMAGE_SIDE } from '../report.ts';
+import type { OpenResult } from '../types.ts';
+import type { Annotation, AnnotationTool, Point } from './annotations.ts';
+import { BurnView } from './BurnView.tsx';
+import { DescribeStep } from './DescribeStep.tsx';
+import { DiscardDialog } from './DiscardDialog.tsx';
+import type { FlowSession } from './host.ts';
+import { locate, type PointedElement } from './locate.ts';
+import { MarkStep } from './MarkStep.tsx';
+import { DoneView, FailedView, SendingView } from './ResultViews.tsx';
+import { Shipment } from './shipment.ts';
+import { colors } from './style.ts';
+import { useEffectOnce } from './use-effect-once.ts';
+
+type Phase = 'editing' | 'sending' | 'done' | 'failed';
+type Failed = { failure: UploadFailure; saved: boolean; drawingLost: boolean };
+
+/**
+ * The report flow, full screen: mark the screenshot, then say what happened and see what is sent;
+ * then send and get the link. Closing at any step before sending sends nothing.
+ */
+export function ReportFlow({ session }: { session: FlowSession }) {
+  const { runtime } = session;
+  const s = flowStrings();
+  const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  const [tool, setTool] = useState<AnnotationTool>('pen');
+  const [kind, setKind] = useState<ReportKind | null>(null);
+  const [note, setNote] = useState('');
+  const [pointed, setPointed] = useState<PointedElement | null>(null);
+  const [phase, setPhase] = useState<Phase>('editing');
+  const [step, setStep] = useState<0 | 1>(0);
+  const [asking, setAsking] = useState(false);
+  const [burning, setBurning] = useState(false);
+  const [result, setResult] = useState<UploadResult | null>(null);
+  const [failed, setFailed] = useState<Failed | null>(null);
+  const outcome = useRef<OpenResult>({ kind: 'cancelled' });
+  const burnReady = useRef<(() => void) | null>(null);
+  const burnFail = useRef<(() => void) | null>(null);
+  const onBurnReady = useCallback(() => burnReady.current?.(), []);
+  const onBurnFail = useCallback(() => burnFail.current?.(), []);
+  const [shipment] = useState(
+    () => new Shipment(runtime, session.png, session.replay, session.snapshot)
+  );
+
+  const dirty = annotations.length > 0 || pointed !== null || kind !== null || note.trim() !== '';
+
+  const closed = useRef(false);
+  const close = useCallback(() => {
+    if (closed.current) return;
+    closed.current = true;
+    shipment.dispose();
+    session.finish(outcome.current);
+  }, [shipment, session]);
+
+  // The app took the scope away while the flow was open: it ends as if closed, so `open()`
+  // resolves and recording starts again. Checked a moment later, as Strict Mode mounts twice.
+  const alive = useRef(false);
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffectOnce(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      setTimeout(() => {
+        if (!alive.current) closeRef.current();
+      }, 0);
+    };
+  });
+
+  const requestClose = () => (dirty ? setAsking(true) : close());
+
+  const back = () => {
+    if (phase === 'sending') return;
+    if (phase !== 'editing') return close();
+    if (step === 1) return setStep(0);
+    requestClose();
+  };
+  const backRef = useRef(back);
+  backRef.current = back;
+  // The system back button never moves the app behind the flow.
+  useEffectOnce(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      backRef.current();
+      return true;
+    });
+    return () => subscription.remove();
+  });
+
+  const aspect = session.png ? session.png.width / session.png.height : windowAspect();
+
+  /** Takes the screen again with the drawings on it, from the view that shows only them. */
+  const burn = (): Promise<Screenshot> =>
+    new Promise<Screenshot>((resolve, reject) => {
+      burnReady.current = () => {
+        runtime.deps.ports.capture
+          .captureScreen({ maxSide: MAX_IMAGE_SIDE })
+          .then(resolve, reject)
+          .finally(() => setBurning(false));
+      };
+      burnFail.current = () => {
+        setBurning(false);
+        reject(new Error('the screenshot did not load'));
+      };
+      setBurning(true);
+    });
+
+  const send = async () => {
+    if (phase === 'sending') return;
+    setPhase('sending');
+    const sent = await shipment.send(
+      { note, kind, element: pointed ? { ...pointed } : null },
+      annotations.length > 0 && session.imageUri ? burn : null
+    );
+    if (sent.kind === 'sent') {
+      outcome.current = sent;
+      setResult(sent.result);
+      setPhase('done');
+    } else if (sent.kind === 'failed') {
+      outcome.current = sent;
+      setFailed({ failure: sent.failure, saved: sent.saved, drawingLost: false });
+      setPhase('failed');
+    } else {
+      setFailed({ failure: 'server', saved: false, drawingLost: true });
+      setPhase('failed');
+    }
+  };
+
+  const editAgain = () => {
+    shipment.reset();
+    setFailed(null);
+    setPhase('editing');
+  };
+
+  const point = (spot: Point) => setPointed(locate(spot, session.snapshot.events));
+
+  if (burning && session.imageUri) {
+    return (
+      // No background here: the picture is all that is on screen when the screen is taken.
+      <View style={styles.burn}>
+        <BurnView
+          imageUri={session.imageUri}
+          annotations={annotations}
+          onReady={onBurnReady}
+          onFail={onBurnFail}
+        />
+      </View>
+    );
+  }
+  return (
+    <View style={styles.root}>
+      <SafeAreaView style={[styles.fill, styles.safe]}>
+        {phase === 'editing' && step === 0 ? (
+          <MarkStep
+            s={s}
+            imageUri={session.imageUri}
+            aspect={aspect}
+            annotations={annotations}
+            tool={tool}
+            pointed={pointed}
+            onTool={setTool}
+            onChange={setAnnotations}
+            onPoint={point}
+            onClearPoint={() => setPointed(null)}
+            onClose={requestClose}
+            onNext={() => setStep(1)}
+          />
+        ) : null}
+        {phase === 'editing' && step === 1 ? (
+          <DescribeStep
+            s={s}
+            imageUri={session.imageUri}
+            aspect={aspect}
+            annotations={annotations}
+            summary={session.summary}
+            note={note}
+            kind={kind}
+            pointed={pointed}
+            onNote={setNote}
+            onKind={setKind}
+            onClearPoint={() => setPointed(null)}
+            onBack={() => setStep(0)}
+            onSend={() => void send()}
+          />
+        ) : null}
+        {phase === 'sending' ? <SendingView s={s} /> : null}
+        {phase === 'done' && result ? (
+          <DoneView
+            s={s}
+            result={result}
+            copySecret={runtime.deps.flow?.copySecret}
+            onClose={close}
+          />
+        ) : null}
+        {phase === 'failed' && failed ? (
+          <FailedView
+            s={s}
+            {...failed}
+            onRetry={() => void send()}
+            onEditAgain={editAgain}
+            onClose={close}
+          />
+        ) : null}
+      </SafeAreaView>
+      <DiscardDialog
+        s={s}
+        visible={asking}
+        onKeep={() => setAsking(false)}
+        onDiscard={() => {
+          setAsking(false);
+          close();
+        }}
+      />
+    </View>
+  );
+}
+
+function windowAspect(): number {
+  const { width, height } = Dimensions.get('window');
+  return height > 0 ? width / height : 1;
+}
+
+const styles = StyleSheet.create({
+  root: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: colors.night900,
+  },
+  burn: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
+  fill: { flex: 1 },
+  safe: { paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0 },
+});

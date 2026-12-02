@@ -1,0 +1,333 @@
+import UIKit
+
+/// Settles one promise: a result, or a stable error `code` and `message`.
+public typealias NabrilaDone = (Any?, String?, String?) -> Void
+
+/// What `Nabrila.mm` calls. It only hands the work to its own classes (architecture.md, 3.17,
+/// rule 5): the outbox and the store (shared core), `ScreenCapture`, `DeviceReader`, `HttpUpload`
+/// and `sealToOutbox`. Every method answers off the main thread unless UIKit needs it, and every
+/// error becomes a rejection with a stable code, never a crash of the host app.
+@objc(NabrilaNative)
+public final class NabrilaNative: NSObject {
+  @objc public static let shared = NabrilaNative()
+
+  private let queue = DispatchQueue(label: "com.nabrila.native", qos: .utility, attributes: .concurrent)
+  private let outbox = OutboxFiles.inAppSupport()
+  private let store = TextStore.inAppSupport()
+  private let attachments = Attachments.inTemporary()
+  private var recorder: ReplayRecorder?
+  private var replayVideoQuality = 0.5
+  private lazy var taker = ReplayTaker(attachments: attachments)
+  private var backgroundTasks: [Int: UIBackgroundTaskIdentifier] = [:]
+  private let backgroundLock = NSLock()
+
+  private override init() {
+    super.init()
+    queue.async { [outbox, attachments] in
+      // Leftovers of a process killed mid-write, and captures nobody can ask for any more.
+      outbox?.deleteLeftovers()
+      attachments.deleteAll()
+    }
+  }
+
+  @objc public func deviceModel(_ done: @escaping NabrilaDone) {
+    work(done, "io") { DeviceReader.model() }
+  }
+
+  @objc public func deviceInfo(_ done: @escaping NabrilaDone) {
+    onMain(done, "io") { DeviceReader.info() }
+  }
+
+  @objc public func appInfo(_ done: @escaping NabrilaDone) {
+    work(done, "io") { DeviceReader.app() }
+  }
+
+  @objc public func captureScreen(_ maxSide: Double, done: @escaping NabrilaDone) {
+    let attachments = self.attachments
+    onMain(done, "capture_failed") {
+      let shot = try ScreenCapture.capture(maxSide: CGFloat(maxSide), attachments: attachments)
+      return [
+        "ref": shot.ref, "bytes": Double(shot.bytes), "width": Double(shot.width),
+        "height": Double(shot.height),
+      ] as [String: Any]
+    }
+  }
+
+  /// An empty ref means there is nothing to send. Recording stays paused until the replay is
+  /// released, so the screens of the report are not recorded.
+  @objc public func takeReplay(_ budgetBytes: Double, originMs: Double, done: @escaping NabrilaDone) {
+    work(done, "io") {
+      // The disk is read here, off the main thread; with little left the report goes without video.
+      let signals = DeviceSignals.read(directory: FileManager.default.temporaryDirectory)
+      let frames = DispatchQueue.main.sync {
+        MainActor.assumeIsolated { () -> [ReplayFrame] in
+          if self.recorder?.videoAllowed(signals) == false {
+            return []
+          }
+          self.recorder?.captureNow()
+          self.recorder?.pause()
+          return self.recorder?.snapshot() ?? []
+        }
+      }
+      var taken: TakenReplay?
+      do {
+        taken = try self.taker.take(
+          frames: frames, budgetBytes: Int(budgetBytes), originMs: Int(originMs),
+          videoQuality: self.replayVideoQuality)
+      } catch {
+        self.resumeReplay()
+        throw error
+      }
+      if taken == nil { self.resumeReplay() }
+      return ["ref": taken?.ref ?? "", "bytes": Double(taken?.bytes ?? 0), "metaJson": taken?.metaJson ?? ""] as [String: Any]
+    }
+  }
+
+  /// Frames are taken only between `startReplay` and `stopReplay`; both are safe to repeat.
+  @objc public func startReplay(_ options: [String: Any]) {
+    func number(_ key: String, _ fallback: Double) -> Double { (options[key] as? NSNumber)?.doubleValue ?? fallback }
+    var config = ReplayConfig()
+    config.frameIntervalMs = max(number("frameIntervalMs", 1000), 100)
+    config.maxFrames = max(Int(number("maxFrames", 120)), 2)
+    config.maxMemoryBytes = max(Int(number("maxMemoryBytes", 4_000_000)), 200_000)
+    config.maxSide = max(number("maxSide", 960), 240)
+    config.imageQuality = min(max(number("imageQuality", 45), 10), 100)
+    config.videoQuality = min(max(number("videoQuality", 0.5), 0.05), 1)
+    config.maskAllText = (options["maskAllText"] as? NSNumber)?.boolValue ?? false
+    config.maskAllImages = (options["maskAllImages"] as? NSNumber)?.boolValue ?? false
+    replayVideoQuality = config.videoQuality
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated {
+        let recorder = self.recorder ?? ReplayRecorder()
+        self.recorder = recorder
+        recorder.start(config)
+      }
+    }
+  }
+
+  /// How the screenshot and the replay mark maps, web views and video players (colors as 0xAARRGGBB).
+  @objc public func setNativeViewMark(
+    _ veil: Double, edge: Double, label: Double, labelBackground: Double, text: String
+  ) {
+    let mark = NativeViewMark(
+      veil: UInt32(truncatingIfNeeded: Int64(veil)), edge: UInt32(truncatingIfNeeded: Int64(edge)),
+      label: UInt32(truncatingIfNeeded: Int64(label)),
+      labelBackground: UInt32(truncatingIfNeeded: Int64(labelBackground)), text: text)
+    DispatchQueue.main.async { MainActor.assumeIsolated { ScreenCapture.nativeMark = mark } }
+  }
+
+  @objc public func stopReplay() {
+    DispatchQueue.main.async { MainActor.assumeIsolated { self.recorder?.stop() } }
+  }
+
+  @objc public func releaseAttachment(_ ref: String, done: @escaping NabrilaDone) {
+    work(done, "io") {
+      try self.attachments.release(ref)
+      if ref.hasPrefix(ReplayTaker.refPrefix) { self.resumeReplay() }
+      return nil
+    }
+  }
+
+  /// A `file://` address the screen can show for the screenshot behind `ref`.
+  @objc public func attachmentUri(_ ref: String, done: @escaping NabrilaDone) {
+    work(done, "io") {
+      let url = try self.attachments.file(ref)
+      guard FileManager.default.fileExists(atPath: url.path) else {
+        throw NativeFailure(code: "io", message: "attachment is gone: \(ref)")
+      }
+      return url.absoluteString
+    }
+  }
+
+  /// A link with the report key: kept off the person's other devices (no Universal Clipboard) and
+  /// gone from the pasteboard after a few minutes.
+  @objc public func copySensitive(_ text: String, done: @escaping NabrilaDone) {
+    DispatchQueue.main.async {
+      #if targetEnvironment(simulator)
+        // `.localOnly` also stops the Simulator from handing the copy to the Mac's clipboard, so
+        // the developer could not paste the link there. A Simulator is never a tester's phone.
+        UIPasteboard.general.string = text
+      #else
+        UIPasteboard.general.setItems(
+          [["public.utf8-plain-text": text]],
+          options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
+      #endif
+      done(true, nil, nil)
+    }
+  }
+
+  @objc public func sealToOutbox(
+    _ name: String, manifestJson: String, pngRef: String, replayRef: String,
+    done: @escaping NabrilaDone
+  ) {
+    work(done, "io") {
+      let outbox = try self.requireOutbox()
+      let sealed = try Nabrila_sealToOutbox(
+        attachments: self.attachments, outbox: outbox, name: name, manifestJson: manifestJson,
+        pngRef: pngRef, replayRef: replayRef)
+      return ["key": sealed.key, "envelopeBytes": Double(sealed.envelopeBytes)] as [String: Any]
+    }
+  }
+
+  @objc public func listOutbox(_ done: @escaping NabrilaDone) {
+    work(done, "io") { try self.requireOutbox().list() }
+  }
+
+  @objc public func readOutboxText(_ file: String, done: @escaping NabrilaDone) {
+    work(done, "io") {
+      try self.requireOutbox().read(file).map { String(decoding: $0, as: UTF8.self) }
+    }
+  }
+
+  @objc public func writeOutboxText(_ file: String, text: String, done: @escaping NabrilaDone) {
+    work(done, "io") { try self.requireOutbox().write(file, Data(text.utf8)) }
+  }
+
+  @objc public func outboxFileExists(_ file: String, done: @escaping NabrilaDone) {
+    work(done, "io") { try self.outboxURL(file).map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
+  }
+
+  @objc public func removeOutboxFile(_ file: String, done: @escaping NabrilaDone) {
+    work(done, "io") { _ = try self.requireOutbox().delete(file) }
+  }
+
+  @objc public func upload(
+    _ method: String, url: String, headers: [[String: String]], bodyFile: String,
+    bodyBase64: String, idleMs: Double, totalMs: Double, ceilingMs: Double,
+    done: @escaping NabrilaDone
+  ) {
+    let spec: UploadSpec
+    do {
+      guard let target = URL(string: url), ["http", "https"].contains(target.scheme?.lowercased() ?? "") else {
+        throw NativeFailure(code: "network", message: "not an http url")
+      }
+      var body: UploadBody?
+      if !bodyFile.isEmpty {
+        guard let file = try outboxURL(bodyFile) else { throw NativeFailure(code: "io", message: "no outbox") }
+        body = .file(file)
+      } else if !bodyBase64.isEmpty {
+        guard let bytes = Base64Url.decode(bodyBase64) else { throw NativeFailure(code: "io", message: "not base64") }
+        body = .bytes(bytes)
+      }
+      spec = UploadSpec(
+        method: method.uppercased(), url: target,
+        headers: headers.map { ($0["name"] ?? "", $0["value"] ?? "") }, body: body,
+        idleMs: idleMs, totalMs: totalMs, ceilingMs: ceilingMs)
+    } catch {
+      return fail(done, error, "io")
+    }
+    HttpUpload.send(spec) { result in
+      switch result {
+      case .success(let reply):
+        done(
+          [
+            "status": reply.status,
+            "headers": reply.headers.map { ["name": $0.key, "value": $0.value] },
+            "body": reply.body,
+          ] as [String: Any], nil, nil)
+      case .failure(let failure):
+        done(nil, failure.code, failure.message)
+      }
+    }
+  }
+
+  /// Asks iOS for time to finish an upload if the tester leaves the app right after tapping Send;
+  /// without it the app is frozen in seconds and the report waits for the next launch. `-1` when
+  /// the system grants none.
+  @objc public func beginBackground(_ done: @escaping NabrilaDone) {
+    DispatchQueue.main.async {
+      var id = UIBackgroundTaskIdentifier.invalid
+      id = UIApplication.shared.beginBackgroundTask(withName: "nabrila-upload") {
+        UIApplication.shared.endBackgroundTask(id)
+      }
+      done(id == .invalid ? -1.0 : Double(id.rawValue), nil, nil)
+    }
+  }
+
+  @objc public func endBackground(_ task: Double, done: @escaping NabrilaDone) {
+    DispatchQueue.main.async {
+      if task >= 0 { UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: Int(task))) }
+      done(nil, nil, nil)
+    }
+  }
+
+  @objc public func readStorage(_ name: String, done: @escaping NabrilaDone) {
+    work(done, "io") { try self.requireStore().read(name) }
+  }
+
+  @objc public func writeStorage(_ name: String, text: String, done: @escaping NabrilaDone) {
+    work(done, "io") { try self.requireStore().write(name, text) }
+  }
+
+  @objc public func removeStorage(_ name: String, done: @escaping NabrilaDone) {
+    work(done, "io") { _ = try self.requireStore().remove(name) }
+  }
+
+  /// Calls `onShake` (on the main thread) on every shake, from the same gesture iOS uses for
+  /// "Undo". Starting again only replaces the callback.
+  @objc public func startShake(_ onShake: @escaping () -> Void) {
+    DispatchQueue.main.async { ShakeStream.shared.start(onShake) }
+  }
+
+  @objc public func stopShake() {
+    DispatchQueue.main.async { ShakeStream.shared.stop() }
+  }
+
+  // MARK: - plumbing
+
+  private func resumeReplay() {
+    DispatchQueue.main.async { MainActor.assumeIsolated { self.recorder?.resume() } }
+  }
+
+  private func requireOutbox() throws -> OutboxFiles {
+    guard let outbox else { throw NativeFailure(code: "io", message: "no outbox folder") }
+    return outbox
+  }
+
+  private func requireStore() throws -> TextStore {
+    guard let store else { throw NativeFailure(code: "io", message: "no storage folder") }
+    return store
+  }
+
+  /// The outbox file a plain name points to (the outbox rejects anything but a plain name).
+  private func outboxURL(_ name: String) throws -> URL? {
+    if name.isEmpty || name.contains("/") || name.contains("\\") || name == "." || name == ".." {
+      throw NativeFailure(code: "io", message: "not a plain file name: \(name)")
+    }
+    return outbox?.directory.appendingPathComponent(name)
+  }
+
+  private func work(_ done: @escaping NabrilaDone, _ fallback: String, _ block: @escaping () throws -> Any?) {
+    queue.async { self.settle(done, fallback, block) }
+  }
+
+  private func onMain(_ done: @escaping NabrilaDone, _ fallback: String, _ block: @escaping @MainActor () throws -> Any?) {
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated { self.settle(done, fallback, block) }
+    }
+  }
+
+  private func settle(_ done: NabrilaDone, _ fallback: String, _ block: () throws -> Any?) {
+    do {
+      let value = try block()
+      done(value is Void ? nil : value, nil, nil)
+    } catch {
+      fail(done, error, fallback)
+    }
+  }
+
+  private func fail(_ done: NabrilaDone, _ error: Error, _ fallback: String) {
+    let failure = NativeFailure.of(error, fallback: fallback)
+    done(nil, failure.code, failure.message)
+  }
+}
+
+// `sealToOutbox` is also a method name above; this keeps the call unambiguous.
+private func Nabrila_sealToOutbox(
+  attachments: Attachments, outbox: OutboxFiles, name: String, manifestJson: String,
+  pngRef: String, replayRef: String
+) throws -> SealOutcome {
+  try sealToOutbox(
+    attachments: attachments, outbox: outbox, name: name, manifestJson: manifestJson,
+    pngRef: pngRef, replayRef: replayRef, random: nil)
+}

@@ -1,0 +1,134 @@
+# Nabrila for React Native
+
+Bug reports from a tester's phone: annotated screenshot, taps, route, console
+and network calls in one encrypted link. Copy it to Claude Code or Cursor.
+
+**[See an example report](https://nabrila.com/r/example)** ·
+[Create your workspace](https://nabrila.com/login)
+
+Whoever tests your app taps a floating button (or shakes the phone), draws on
+the screenshot, hides what is private and writes what happened. Your team gets
+a link with the screenshot, a short replay of the moments before it, the taps,
+the screen they were on, the console and the network calls.
+
+## Requirements
+
+React Native 0.82 or newer with the New Architecture (the module is a Turbo
+Module), React 19, Android 7.0 (API 24) or newer, and the iOS version your
+React Native release supports.
+
+## Quick start
+
+**1. Get your `appKey`.** Sign in at [nabrila.com](https://nabrila.com/login),
+create your workspace and register your app. The `appKey` (`nbr_...`) is shown
+once.
+
+**2. Add the package.**
+
+```sh
+npm install @nabrila/react-native
+cd ios && pod install
+```
+
+**3. Start it and wrap your app.**
+
+```tsx
+import { Nabrila, NabrilaScope } from '@nabrila/react-native';
+
+Nabrila.start({
+  appKey: 'nbr_...',
+  enabled: process.env.EXPO_PUBLIC_NABRILA_ENABLED === 'true', // or your own build flag
+  commit: process.env.EXPO_PUBLIC_GIT_COMMIT, // optional: the commit of this build
+});
+
+export default function App() {
+  return (
+    <NabrilaScope>
+      <Root />
+    </NabrilaScope>
+  );
+}
+```
+
+With `enabled: false` (the build you ship to the stores) nothing is created: no
+button, no recording, no uploads.
+
+## Record more
+
+Route changes with React Navigation:
+
+```tsx
+<NavigationContainer ref={Nabrila.navigationRef} onStateChange={Nabrila.onNavigationChange}>
+```
+
+The screen the app opens on is named too, with no more code. With Expo Router, call
+`useNabrilaExpoRouter(usePathname())` in your root layout.
+
+With your own navigation (no React Navigation, no Expo Router), name the screen
+yourself. `null` clears it, so a report from a screen outside any router carries no
+route instead of the last one:
+
+```ts
+Nabrila.setRoute('Checkout');
+Nabrila.setRoute(null);
+```
+
+Network calls made with `fetch` or `XMLHttpRequest` are recorded (method, URL,
+status, duration and size). Pass `network: { captureBodies: true }` to keep
+redacted headers and a preview of text bodies, or `network: false` to turn it
+off.
+
+Your own data in every report, and forgetting what was recorded when the
+signed-in person changes:
+
+```ts
+Nabrila.setContext('env', 'staging');
+Nabrila.clearSession();
+```
+
+Hide private views from the screenshot and the replay:
+
+```tsx
+<NabrilaMask>
+  <CardNumber />
+</NabrilaMask>
+```
+
+Maps, web views and video players are native views the screenshot cannot copy
+faithfully. The screenshot and the replay mark them with a light veil, a dashed
+edge and the label "Native view", so whoever reads the report knows that part is
+not what the tester saw. Wrap one in `NabrilaMask` to cover it entirely.
+
+## Open a report from code
+
+```ts
+const result = await Nabrila.open(); // shows the report flow
+if (result.kind === 'sent') console.log(result.result.link);
+```
+
+`Nabrila.open()` never rejects. It resolves with `sent`, `failed` (with
+`saved: true` when the report waits on the phone), `cancelled` or
+`unavailable`. `Nabrila.send({ note })` sends without the flow.
+
+If the connection drops, the report waits on the phone and goes out later,
+with no duplicates ([Report delivery](https://nabrila.com/docs/delivery)).
+
+## Known issues
+
+- React Native 0.82 apps on iOS 27 must adopt UIScene (a `SceneDelegate`, as the
+  0.88 template does) or they crash at launch. This is the app's, not the SDK's.
+- React Native 0.82.1 pods `fmt` 11.0.2, which does not compile with Xcode 27.
+  Upgrade React Native or patch `fmt`.
+- With React Native 0.82 use `react-native-reanimated` 4.2.x.
+
+## Privacy and encryption
+
+The report is encrypted on the phone with AES-256-GCM before it is uploaded,
+in the same format as the Flutter SDK. On the Free plan the key travels only in
+the part of the link after `#`, which browsers never send to a server. Text
+fields are masked in the replay. Before sending, the tester sees everything the
+report carries.
+
+## License
+
+MIT
