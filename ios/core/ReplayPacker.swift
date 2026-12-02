@@ -66,16 +66,32 @@ enum ReplayPacker {
     }
   }
 
-  /// The newest frames that are JPEGs of the size of the last one (a rotation starts over).
-  static func sameSizeRun(_ frames: [ReplayFrame]) -> [ReplayFrame] {
+  /// How much the aspect ratio of two frames may differ and still be the same screen (pixel
+  /// rounding at each scale). Same in the Dart and Kotlin versions.
+  static let aspectTolerance = 0.02
+
+  private static func sameShape(_ f: ReplayFrame, _ last: ReplayFrame) -> Bool {
+    if f.format != "jpeg" { return false }
+    if (f.width > f.height) != (last.width > last.height) { return false }
+    let ratio = Double(last.width) / Double(last.height)
+    return abs(Double(f.width) / Double(f.height) - ratio) <= aspectTolerance * ratio
+  }
+
+  /// The newest frames that are JPEGs shaped like the last one: a rotation or a new aspect ratio
+  /// starts over, but a smaller scale (the governor's steps) does not.
+  static func sameShapeRun(_ frames: [ReplayFrame]) -> [ReplayFrame] {
     guard let last = frames.last, last.format == "jpeg" else { return [] }
     var start = frames.count - 1
-    while start > 0 {
-      let f = frames[start - 1]
-      if f.format != "jpeg" || f.width != last.width || f.height != last.height { break }
-      start -= 1
-    }
+    while start > 0 && sameShape(frames[start - 1], last) { start -= 1 }
     return Array(frames[start...])
+  }
+
+  /// The biggest frame of `run` sets the video size (the first one on a tie): it gives the sharpest
+  /// video, and a smaller frame is enlarged when encoded.
+  static func videoSize(_ run: [ReplayFrame]) -> (width: Int, height: Int)? {
+    guard let first = run.first else { return nil }
+    let biggest = run.reduce(first) { $1.width * $1.height > $0.width * $0.height ? $1 : $0 }
+    return (biggest.width, biggest.height)
   }
 
   /// The newest `frames` whose bytes fit in `budget`, oldest first.
@@ -97,7 +113,7 @@ enum ReplayPacker {
     encode: (_ jpegs: [Data], _ times: [Int], _ width: Int, _ height: Int) throws -> Data?
   ) -> PackedReplay? {
     if frames.isEmpty { return nil }
-    var run = sameSizeRun(frames)
+    var run = sameShapeRun(frames)
     var video = makeVideo(run, encode)
     // Too long for the budget: keep halving to the newest frames.
     while let current = video, current.bytes.count > budget {
@@ -111,10 +127,10 @@ enum ReplayPacker {
     }
     // Some encoders ignore the quality asked for; a video heavier than its own frames is not worth it.
     if let current = video, current.bytes.count > run.reduce(0, { $0 + $1.bytes.count }) { video = nil }
-    if let video, let last = run.last {
+    if let video {
       let points = run.indices.map { #"{"tMs":\#(run[$0].atMs - originMs),"vMs":\#(video.times[$0])}"# }
       let meta =
-        #"{"format":"mp4","bytes":\#(video.bytes.count),"width":\#(last.width),"height":\#(last.height),"frames":[\#(points.joined(separator: ","))]}"#
+        #"{"format":"mp4","bytes":\#(video.bytes.count),"width":\#(video.width),"height":\#(video.height),"frames":[\#(points.joined(separator: ","))]}"#
       return PackedReplay(blob: video.bytes, metaJson: meta, isVideo: true)
     }
     let kept = framesWithin(frames, budget: budget)
@@ -131,16 +147,18 @@ enum ReplayPacker {
   private struct Video {
     let bytes: Data
     let times: [Int]
+    let width: Int
+    let height: Int
   }
 
   private static func makeVideo(
     _ run: [ReplayFrame], _ encode: ([Data], [Int], Int, Int) throws -> Data?
   ) -> Video? {
-    guard run.count >= 2, let last = run.last else { return nil }
+    guard run.count >= 2, let size = videoSize(run) else { return nil }
     let times = videoTimes(run)
-    guard let bytes = (try? encode(run.map(\.bytes), times, last.width, last.height)) ?? nil else {
+    guard let bytes = (try? encode(run.map(\.bytes), times, size.width, size.height)) ?? nil else {
       return nil
     }
-    return Video(bytes: bytes, times: times)
+    return Video(bytes: bytes, times: times, width: size.width, height: size.height)
   }
 }

@@ -121,12 +121,21 @@ internal class VideoEncoder(private val cacheDir: File) {
       for ((index, jpeg) in frames.withIndex()) {
         val ms = times[index]
         if (ms <= previous) continue
-        options.inBitmap = bitmap
-        val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options) ?: continue
+        val decoded = decode(jpeg, options, bitmap) ?: continue
         bitmap = decoded
-        if (decoded.width < width || decoded.height < height) continue
-        // Sides were rounded down to 16: the frame keeps its top-left part.
-        decoded.getPixels(pixels, 0, width, 0, 0, width, height)
+        // Frames come at the governor's different scales. Within 15 px of the
+        // video (the rounding to 16) the frame keeps its top-left part; any
+        // other size is scaled to the video.
+        if (decoded.width in width..width + 15 && decoded.height in height..height + 15) {
+          decoded.getPixels(pixels, 0, width, 0, 0, width, height)
+        } else {
+          val scaled = Bitmap.createScaledBitmap(decoded, width, height, true)
+          try {
+            scaled.getPixels(pixels, 0, width, 0, 0, width, height)
+          } finally {
+            if (scaled !== decoded) scaled.recycle()
+          }
+        }
         val input = drain.inputBuffer()
         val image = codec.getInputImage(input) ?: error("no input image")
         writeYuv(image, pixels, width, height)
@@ -159,6 +168,20 @@ internal class VideoEncoder(private val cacheDir: File) {
       try { muxer?.release() } catch (_: Throwable) {}
       bitmap?.recycle()
       file.delete()
+    }
+  }
+
+  /**
+   * Decodes [jpeg] into the memory of [reuse] when it fits. A frame bigger
+   * than that bitmap makes the decoder throw: it is decoded again without it.
+   */
+  private fun decode(jpeg: ByteArray, options: BitmapFactory.Options, reuse: Bitmap?): Bitmap? {
+    options.inBitmap = reuse
+    return try {
+      BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)
+    } catch (_: IllegalArgumentException) {
+      options.inBitmap = null
+      BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)
     }
   }
 

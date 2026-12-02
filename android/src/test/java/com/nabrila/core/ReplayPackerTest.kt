@@ -46,7 +46,42 @@ class ReplayPackerTest {
   @Test
   fun aRotationStartsTheVideoOver() {
     val frames = listOf(frame(0, w = 960, h = 540), frame(1000, w = 960, h = 540), frame(2000), frame(3000))
-    assertEquals(listOf(2000L, 3000L), ReplayPacker.sameSizeRun(frames).map { it.atMs })
+    assertEquals(listOf(2000L, 3000L), ReplayPacker.sameShapeRun(frames).map { it.atMs })
+  }
+
+  @Test
+  fun aSmallerScaleOfTheSameScreenStaysInTheVideo() {
+    val frames = listOf(
+      frame(0, w = 390, h = 844), frame(1000, w = 292, h = 633), frame(2000, w = 195, h = 422), frame(3000, w = 292, h = 633),
+    )
+    assertEquals(listOf(0L, 1000L, 2000L, 3000L), ReplayPacker.sameShapeRun(frames).map { it.atMs })
+    assertEquals(390 to 844, ReplayPacker.videoSize(frames))
+  }
+
+  @Test
+  fun aRotationOrANewAspectRatioStillCutsTheRun() {
+    val rotated = listOf(frame(0, w = 844, h = 390), frame(1000, w = 633, h = 292), frame(2000, w = 292, h = 633), frame(3000, w = 390, h = 844))
+    assertEquals(listOf(2000L, 3000L), ReplayPacker.sameShapeRun(rotated).map { it.atMs })
+    val wider = listOf(frame(0, w = 400, h = 800), frame(1000, w = 390, h = 844), frame(2000, w = 292, h = 633))
+    assertEquals(listOf(1000L, 2000L), ReplayPacker.sameShapeRun(wider).map { it.atMs })
+  }
+
+  @Test
+  fun theVideoIsEncodedAtTheBiggestFrameAndSaysSo() {
+    val frames = listOf(
+      frame(0, seed = 1, w = 390, h = 844), frame(1000, seed = 2, w = 292, h = 633), frame(2000, seed = 3, w = 390, h = 844),
+    )
+    var asked: Pair<Int, Int>? = null
+    val encode = { jpegs: List<ByteArray>, _: List<Int>, w: Int, h: Int ->
+      asked = w to h
+      ByteArray(jpegs.sumOf { it.size } / 4) { 7 }
+    }
+    val packed = ReplayPacker.pack(frames, originMs = 0, budget = 100_000, encode = encode)!!
+    assertEquals(390 to 844, asked)
+    val meta = JSONObject(packed.metaJson)
+    assertEquals(390, meta.getInt("width"))
+    assertEquals(844, meta.getInt("height"))
+    assertEquals(3, meta.getJSONArray("frames").length())
   }
 
   @Test
