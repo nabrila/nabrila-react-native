@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 import { guard } from './guard.ts';
+import { findNavigationContainer } from './navigation-discovery.ts';
 import { NabrilaRuntime } from './runtime.ts';
+import type { FiberLike } from './tap-resolver.ts';
 
 /** Records that the screen is now `route`; the same route twice in a row is one event. */
 export function recordRoute(route: string | null | undefined, action = 'navigate'): void {
@@ -33,61 +35,158 @@ type Container = {
   addListener?: (type: string, listener: () => void) => unknown;
 };
 
+/**
+ * Where the container came from. `app`: the app handed it over (`trackNavigation`, or the
+ * `navigationRef` of 0.1); the SDK then never looks for another. `found`: the SDK found it in the
+ * app's tree by itself, and looks again when the app mounts a new one.
+ */
+type Source = 'app' | 'found';
+
 let container: unknown = null;
-let unsubscribe: (() => void) | null = null;
+let source: Source | null = null;
+let unsubscribe: Array<() => void> = [];
 
 const routeOf = (): string | null => {
   const name = (container as Container | null)?.getCurrentRoute?.()?.name;
   return typeof name === 'string' ? name : null;
 };
 
-/** `onStateChange` of `NavigationContainer`: reads the focused route from `navigationRef`. */
+/** Reads the focused route of the container the SDK follows; `onStateChange` of 0.1 calls it. */
 export function onNavigationChange(): void {
   guard(() => recordRoute(routeOf()), undefined);
 }
 
-/** Starts reading the route of a container that just attached; the first screen included. */
-function attach(value: unknown): void {
-  try {
-    unsubscribe?.();
-  } catch {
-    // Already gone.
-  }
-  unsubscribe = null;
-  container = value;
-  const ref = value as Container | null;
-  if (!ref) return;
-  // `onStateChange` only fires on the first change: the screen the app opens on is read here,
-  // once the container is ready (or right away when it already is). The container's own methods
-  // may throw while it mounts: that is not an error of the SDK, the next state change reads it.
-  try {
-    // Only React Navigation's container says when it is ready; anything else waits for its events.
-    if (typeof ref.isReady !== 'function') return;
-    if (ref.isReady()) return recordRoute(routeOf());
-    const remove = ref.addListener?.('ready', onNavigationChange);
-    if (typeof remove === 'function') unsubscribe = remove as () => void;
-  } catch {
-    // Nothing to do.
+function detach(): void {
+  for (const off of unsubscribe.splice(0)) {
+    try {
+      off();
+    } catch {
+      // Already gone.
+    }
   }
 }
 
 /**
- * The `ref` of React Navigation's `NavigationContainer`. An object, so the SDK does not import
- * the library; typed loosely because the container's ref type is stricter than a ref object can
- * promise. When the container attaches, the screen it opens on is recorded with no more code.
+ * Follows a React Navigation container: every change of its state names the screen, and the
+ * screen it opens on is read as soon as it is ready. Only the container's public methods are used
+ * (`addListener('state')`, `getCurrentRoute`), the ones its docs offer for analytics. They may
+ * throw while it mounts: that is not an error of the SDK, the next change reads it.
+ */
+function attach(value: unknown, from: Source): void {
+  detach();
+  container = value;
+  source = value ? from : null;
+  const ref = value as Container | null;
+  if (!ref) return;
+  for (const type of typeof ref.addListener === 'function' ? ['state', 'ready'] : []) {
+    try {
+      const remove = ref.addListener!(type, onNavigationChange);
+      if (typeof remove === 'function') unsubscribe.push(remove as () => void);
+    } catch {
+      // A container that does not take this event: the others still name the screen.
+    }
+  }
+  try {
+    if (typeof ref.isReady === 'function' && ref.isReady()) recordRoute(routeOf());
+  } catch {
+    // Not ready to be read yet: its `ready` event will be.
+  }
+}
+
+/**
+ * Follows the app's own React Navigation container, for the rare app the SDK cannot find by
+ * itself (a container outside `NabrilaScope`). Takes what the app already has: the container, a
+ * `createNavigationContainerRef()` or a `useRef` object; nothing on the container changes.
+ */
+export function trackNavigation(ref: unknown): void {
+  guard(() => {
+    const value =
+      typeof (ref as Container | null)?.getCurrentRoute === 'function'
+        ? ref
+        : ((ref as { current?: unknown } | null)?.current ?? null);
+    if (value !== container || source !== 'app') attach(value, 'app');
+  }, undefined);
+}
+
+/**
+ * The `ref` of React Navigation's `NavigationContainer`, from 0.1. Still works, and is no longer
+ * needed: the SDK finds the container by itself.
  */
 export const navigationRef: { current: any } = { // eslint-disable-line @typescript-eslint/no-explicit-any
   get current() {
-    return container;
+    return source === 'app' ? container : null;
   },
   set current(value: unknown) {
-    attach(value);
+    guard(() => attach(value, 'app'), undefined);
   },
 };
 
+/** The fiber under which the app's tree hangs, given by `NabrilaScope`. */
+let appRoot: (() => FiberLike | null) | null = null;
+let lastLook = -Infinity;
+let retry: ReturnType<typeof setTimeout> | null = null;
+/** Waits between the first looks: an app may show a splash or a login before its container. */
+const FIRST_LOOKS_MS = [0, 250, 1000, 3000, 10_000];
+/** At most one look per second when a tap asks for one. */
+const LOOK_EVERY_MS = 1000;
+
+/** Looks once in the app's tree; follows what it finds. True when a container is followed. */
+function look(): boolean {
+  if (source === 'app' || !appRoot) return source === 'app';
+  const found = findNavigationContainer(appRoot());
+  if (found && found !== container) attach(found, 'found');
+  else if (!found && source === 'found') attach(null, 'found');
+  return found !== null;
+}
+
 /**
- * Expo Router: pass the path from its hook, `useNabrilaExpoRouter(usePathname())`. The pathname
- * is taken as an argument so the SDK does not depend on `expo-router`.
+ * `NabrilaScope` calls it once it is mounted: the SDK looks for the app's React Navigation
+ * container (Expo Router's included) with no code from the app, a few times while the app starts.
+ */
+export function watchAppTree(root: () => FiberLike | null): () => void {
+  appRoot = root;
+  let attempt = 0;
+  const next = () => {
+    retry = null;
+    const done = guard(look, false);
+    attempt += 1;
+    if (!done && attempt < FIRST_LOOKS_MS.length) {
+      retry = setTimeout(next, FIRST_LOOKS_MS[attempt]);
+    }
+  };
+  next();
+  return () => {
+    if (retry) clearTimeout(retry);
+    retry = null;
+    if (appRoot === root) appRoot = null;
+    if (source === 'found') attach(null, 'found');
+  };
+}
+
+/**
+ * Looks again, at most once a second: on a tap and before a report. It notices a container that
+ * mounted late (after a login) or that the app swapped for another.
+ */
+export function refreshNavigation(now: number = Date.now()): void {
+  guard(() => {
+    if (source === 'app' || !appRoot || now - lastLook < LOOK_EVERY_MS) return;
+    lastLook = now;
+    look();
+  }, undefined);
+}
+
+/** Forgets the container and the tree. Not public: `stop` and the tests use it. */
+export function resetNavigation(): void {
+  if (retry) clearTimeout(retry);
+  retry = null;
+  appRoot = null;
+  lastLook = -Infinity;
+  attach(null, 'found');
+}
+
+/**
+ * Expo Router: pass the path from its hook, `useNabrilaExpoRouter(usePathname())`. Not needed
+ * any more (the SDK finds Expo Router's container by itself); kept for apps on 0.1.
  */
 export function useNabrilaExpoRouter(pathname: string | null | undefined): void {
   useEffect(() => {

@@ -71,8 +71,9 @@ describe('navigationRef', () => {
       isReady: () => ready,
       getCurrentRoute: () => (ready ? { name: 'Home' } : undefined),
       addListener: (type: string, listener: () => void) => {
-        expect(type).toBe('ready');
-        listeners.push(listener);
+        // It follows every change of state, and reads the first screen when ready.
+        expect(['state', 'ready']).toContain(type);
+        if (type === 'ready') listeners.push(listener);
         return remove;
       },
     };
@@ -81,7 +82,7 @@ describe('navigationRef', () => {
     listeners.forEach((listener) => listener());
     expect(NabrilaRuntime.current?.activeRoute).toBe('Home');
     Nabrila.navigationRef.current = null;
-    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledTimes(2);
   });
 
   it('survives a container that throws while it mounts', () => {

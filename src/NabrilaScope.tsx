@@ -7,6 +7,8 @@ import { flowHost } from './flow/host.ts';
 import { guard } from './guard.ts';
 import { SdkBoundary } from './SdkBoundary.tsx';
 import { requestOpen } from './flow/open-flow.ts';
+import { refreshNavigation } from './navigation.ts';
+import { NavigationProbe } from './NavigationProbe.tsx';
 import { NabrilaRuntime } from './runtime.ts';
 import { fiberOfEvent, isInsideNativeId, resolveTap } from './tap-resolver.ts';
 
@@ -27,6 +29,8 @@ export function recordTouch(event: GestureResponderEvent, runtime: NabrilaRuntim
       targetHint: masked ? null : hint,
     });
   }, undefined);
+  // A tap may come after a login that mounted the app's navigation: look for it again.
+  refreshNavigation();
 }
 
 /**
@@ -64,6 +68,8 @@ export function NabrilaScope({ children }: { children?: ReactNode }) {
             <DeliveredBanner runtime={runtime} />
           </SdkBoundary>
         )}
+        {/* Finds the app's navigation, so screens are named with no code from the app. */}
+        {runtime === null ? null : <NavigationProbe />}
       </View>
       {runtime === null ? null : (
         <SdkBoundary>

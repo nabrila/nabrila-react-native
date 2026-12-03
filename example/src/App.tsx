@@ -71,9 +71,9 @@ export default function App() {
   const [screen, setScreen] = useState<Screen>('home');
   const go = (next: Screen) => {
     setScreen(next);
-    // Two plain views, no navigation library: tell the SDK about the change by hand.
-    Nabrila.navigationRef.current = { getCurrentRoute: () => ({ name: next }) };
-    Nabrila.onNavigationChange();
+    // Two plain views, no navigation library: name the screen by hand. With React
+    // Navigation or Expo Router the SDK names it with no code.
+    Nabrila.setRoute(next);
   };
 
   return (

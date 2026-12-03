@@ -107,7 +107,10 @@ describe('the report flow', () => {
     // No drawings: the screenshot goes as captured.
     expect(fake.native.captureScreen).toHaveBeenCalledTimes(1);
     expect(fake.seals[0]).toMatchObject({ pngRef: 'png-1' });
-    expect(screen.getByText(/#k=.{4}…$/)).toBeTruthy();
+    // The full link is copied as the screen opens, and never shown (CL-26).
+    expect(fake.native.copySensitive).toHaveBeenCalledWith(expect.stringContaining('#k='));
+    expect(await screen.findByText(s.linkCopiedAuto)).toBeTruthy();
+    expect(screen.queryByText(/#k=/)).toBeNull();
     await fireEvent.press(screen.getByLabelText(s.close));
     await promise;
     expect(opened.result).toMatchObject({ kind: 'sent', result: { id: 'rep_1' } });

@@ -1,5 +1,6 @@
 import type { LogLevel } from '../core/index.ts';
 import { guard } from '../guard.ts';
+import { isEcho } from './recorded-errors.ts';
 
 export type LogRecorder = (level: LogLevel, message: string, stackTrace?: string) => void;
 
@@ -46,6 +47,8 @@ export function installConsoleHook(record: LogRecorder, target: Console = consol
           try {
             // The original already ran: a failure here is the SDK's, counted and never rethrown.
             guard(() => {
+              // The global handler's error, logged again by React Native: already recorded.
+              if (isEcho(args)) return;
               const { message, stack } = formatArgs(args);
               record(LEVELS[method], message, stack);
             }, undefined);

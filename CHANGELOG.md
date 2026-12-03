@@ -1,3 +1,22 @@
+## 0.2.0
+
+- Screens are named with no code: inside `NabrilaScope` the SDK finds React
+  Navigation's container (Expo Router's too) and follows it. The app's own ref
+  stays untouched. `Nabrila.trackNavigation(ref)` covers a container outside
+  `NabrilaScope`; `navigationRef`, `onNavigationChange` and
+  `useNabrilaExpoRouter` still work and are no longer needed.
+- Expo's native `fetch` (`expo/fetch`, the global `fetch` of recent Expo apps)
+  is recorded, even when the app kept its own copy of `fetch` before the SDK
+  started. Before, an Expo app showed almost no network calls.
+- An uncaught error is one failure in the report, not two: the
+  `console.error` with which React Native repeats it is no longer recorded
+  again.
+- A new screen after a report goes out: a check that draws itself with the
+  light of the firefly beside it, the link copied on its own (marked as
+  sensitive, as before) and one action, Share. The link is no longer shown,
+  not even cut; when the clipboard refuses it, Copy link comes back. Still
+  when the phone asks for less motion.
+
 ## 0.1.1
 
 - The report video no longer loses the frames recorded before the replay

@@ -4,7 +4,9 @@ import { DEFAULT_ENDPOINT, clearSavedEvents, commitOf, type PlatformPorts } from
 import { parseUrl } from './core/url.ts';
 import { installConsoleHook } from './hooks/console.ts';
 import { installErrorHook } from './hooks/errors.ts';
-import { installXhrHook } from './hooks/xhr.ts';
+import { installExpoFetchHook } from './hooks/expo-fetch.ts';
+import { installXhrHook, type XhrHookOptions } from './hooks/xhr.ts';
+import { refreshNavigation, resetNavigation } from './navigation.ts';
 import { afterFirstFrame } from './defer.ts';
 import { flowHost } from './flow/host.ts';
 import { guard, guardAsync, guarded, isOff, reportInternalError, resetGuard, turnOff } from './guard.ts';
@@ -50,6 +52,8 @@ function tryNative(call: () => void): void {
 /** Puts the error handler back in front when the app replaced it without chaining. */
 export function ensureHooks(): void {
   session().errorHook?.ensure();
+  // Before a report: the screen it names is the one on screen now.
+  refreshNavigation();
 }
 
 /** What the start-up does after the first frame; a test replaces it to run it by hand. */
@@ -209,17 +213,25 @@ function hook(runtime: NabrilaRuntime, watchNetwork: boolean): () => void {
   );
   teardown.push(() => session().errorHook?.uninstall());
   if (watchNetwork) {
-    unhookNetwork = installXhrHook({
-        now: () => runtime.now(),
-        session: () => runtime.session,
-        captureBodies: runtime.deps.captureBodies,
-        ignore: (url) =>
-          isIgnoredUrl(url, {
-            endpoint: runtime.deps.endpoint,
-            scriptUrl: devScriptUrl(NativeModules, __DEV__),
-          }),
-        record: (call) => runtime.recordHttp(call),
-      });
+    const network: XhrHookOptions = {
+      now: () => runtime.now(),
+      session: () => runtime.session,
+      captureBodies: runtime.deps.captureBodies,
+      ignore: (url) =>
+        isIgnoredUrl(url, {
+          endpoint: runtime.deps.endpoint,
+          scriptUrl: devScriptUrl(NativeModules, __DEV__),
+        }),
+      record: (call) => runtime.recordHttp(call),
+    };
+    // Each transport is watched where every request passes, never at the `fetch` the app holds:
+    // React Native's `fetch`, axios and the like go through `XMLHttpRequest`; `expo/fetch` (the
+    // global `fetch` of recent Expo apps) through its native module. A call takes one of the two,
+    // so none is counted twice.
+    const undo = [installXhrHook(network), installExpoFetchHook(network)];
+    unhookNetwork = () => {
+      for (const off of undo.splice(0)) off();
+    };
     teardown.push(() => unhookNetwork());
   }
   if (runtime.shake) {
@@ -277,5 +289,6 @@ export function shutdown(): void {
 /** `shutdown` and a fresh start of the error count. Not public: the tests and a hot reload use it. */
 export function stop(): void {
   shutdown();
+  resetNavigation();
   resetGuard();
 }

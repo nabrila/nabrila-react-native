@@ -12,7 +12,7 @@ import {
   toPicture,
 } from '../flow/annotations.ts';
 import { locate } from '../flow/locate.ts';
-import { canEditAgain, canRetry, failureText, maskedLink } from '../flow/outcome.ts';
+import { canEditAgain, canRetry, failureText } from '../flow/outcome.ts';
 import { glance, lines, summarize } from '../flow/summary.ts';
 import { flowStrings } from '../flow-strings.ts';
 
@@ -142,12 +142,5 @@ describe('outcomes', () => {
     expect(canEditAgain('tooLarge', false)).toBe(true);
     expect(canEditAgain('network', true)).toBe(true);
     expect(canEditAgain('network', false)).toBe(false);
-  });
-
-  it('cuts the key of the link for the screen', () => {
-    expect(maskedLink('https://nabrila.com/r/rep_1#k=abcdefgh')).toBe(
-      'https://nabrila.com/r/rep_1#k=abcd…'
-    );
-    expect(maskedLink('https://nabrila.com/r/rep_1')).toBe('https://nabrila.com/r/rep_1');
   });
 });

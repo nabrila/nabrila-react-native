@@ -59,12 +59,17 @@ export const tokens = {
     glassShadowBlur: 18,
     glassShadowOffsetY: 6,
     glassBlur: 18,
+    doneLightGlow: 14,
   },
   sizes: {
     roundButton: 44,
     roundButtonIcon: 22,
     buttonMinWidth: 64,
     buttonMinHeight: 48,
+    doneMark: 104,
+    doneMarkStroke: 6,
+    doneLight: 12,
+    doneMaxWidth: 420,
   },
   fontSizes: {
     button: 16,
@@ -75,6 +80,7 @@ export const tokens = {
   },
   durations: {
     stepDot: 200,
+    doneMark: 1100,
   },
 } as const;
 

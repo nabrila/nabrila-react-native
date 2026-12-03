@@ -38,10 +38,3 @@ export const canRetry = (failure: UploadFailure, drawingLost: boolean): boolean 
 /** Back to the editor: the next send seals a new report. */
 export const canEditAgain = (failure: UploadFailure, drawingLost: boolean): boolean =>
   drawingLost || failure === 'tooLarge';
-
-/** The link with its key cut to the first characters: the whole key is copied or shared, never shown. */
-export function maskedLink(link: string): string {
-  const at = link.indexOf('#k=');
-  if (at < 0) return link;
-  return `${link.slice(0, at + 3)}${link.slice(at + 3, at + 7)}…`;
-}

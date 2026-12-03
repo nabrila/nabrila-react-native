@@ -1,6 +1,6 @@
 import { guard, guardAsync, isOff } from './guard.ts';
 import { discardSavedReports, start, ensureHooks } from './lifecycle.ts';
-import { navigationRef, onNavigationChange, setRoute } from './navigation.ts';
+import { navigationRef, onNavigationChange, setRoute, trackNavigation } from './navigation.ts';
 import { INTERNAL, requestOpen } from './flow/open-flow.ts';
 import { sendReport, type ReportInput } from './report.ts';
 import { NabrilaRuntime } from './runtime.ts';
@@ -80,7 +80,16 @@ export const Nabrila = {
    */
   setRoute,
 
-  /** React Navigation: `<NavigationContainer ref={Nabrila.navigationRef} onStateChange={Nabrila.onNavigationChange}>`. The screen it opens on is read with no more code. */
+  /**
+   * Follows a React Navigation container the SDK cannot find by itself (one rendered outside
+   * `NabrilaScope`). Takes what the app already has: the container, a
+   * `createNavigationContainerRef()` or a `useRef` object. Any other app needs nothing: the SDK
+   * finds React Navigation and Expo Router inside `NabrilaScope` with no code.
+   */
+  trackNavigation,
+
+  /** From 0.1: still works and is no longer needed, the SDK finds the container by itself. */
   navigationRef,
+  /** From 0.1: still works and is no longer needed. */
   onNavigationChange,
 } as const;

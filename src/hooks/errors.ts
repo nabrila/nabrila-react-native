@@ -1,4 +1,5 @@
 import { guard, reportInternalError } from '../guard.ts';
+import { markRecorded } from './recorded-errors.ts';
 import type { LogRecorder } from './console';
 
 type Handler = (error: unknown, isFatal?: boolean) => void;
@@ -46,6 +47,7 @@ export function installErrorHook(record: LogRecorder): ErrorHook {
         guard(() => {
           const { message, stack } = describe(error);
           record('error', message, stack);
+          markRecorded(error);
         }, undefined);
         // The app's own handler runs as it always did, and whatever it throws is its own.
         previous?.(error, isFatal);

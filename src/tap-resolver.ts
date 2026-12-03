@@ -6,6 +6,7 @@ export type FiberLike = {
   type?: unknown;
   elementType?: unknown;
   memoizedProps?: unknown;
+  stateNode?: unknown;
   return?: FiberLike | null;
   child?: FiberLike | null;
   sibling?: FiberLike | null;

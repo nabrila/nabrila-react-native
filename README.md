@@ -55,14 +55,14 @@ button, no recording, no uploads.
 
 ## Record more
 
-Route changes with React Navigation:
+Screen names need no code: inside `NabrilaScope` the SDK finds React Navigation's
+container (Expo Router's too) and records every screen, the first one included. Your
+own ref to the container stays as it is. Only a container outside `NabrilaScope`
+needs the ref you already have:
 
-```tsx
-<NavigationContainer ref={Nabrila.navigationRef} onStateChange={Nabrila.onNavigationChange}>
+```ts
+Nabrila.trackNavigation(navigationRef);
 ```
-
-The screen the app opens on is named too, with no more code. With Expo Router, call
-`useNabrilaExpoRouter(usePathname())` in your root layout.
 
 With your own navigation (no React Navigation, no Expo Router), name the screen
 yourself. `null` clears it, so a report from a screen outside any router carries no
@@ -73,8 +73,10 @@ Nabrila.setRoute('Checkout');
 Nabrila.setRoute(null);
 ```
 
-Network calls made with `fetch` or `XMLHttpRequest` are recorded (method, URL,
-status, duration and size). Pass `network: { captureBodies: true }` to keep
+Network calls are recorded with no setup (method, URL, status, duration and
+size): `fetch`, axios and anything on `XMLHttpRequest`, and Expo's native `fetch`
+(`expo/fetch`, the global `fetch` of recent Expo apps), even when the app kept its
+own copy of `fetch` before the SDK started. Pass `network: { captureBodies: true }` to keep
 redacted headers and a preview of text bodies, or `network: false` to turn it
 off.
 

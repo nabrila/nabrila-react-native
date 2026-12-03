@@ -1,6 +1,6 @@
 {
   "name": "@nabrila/react-native",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Instant bug reports with technical context and encrypted links for React Native apps",
   "main": "./lib/module/index.js",
   "types": "./lib/typescript/src/index.d.ts",
