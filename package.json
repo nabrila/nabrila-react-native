@@ -135,5 +135,10 @@
       "jest"
     ],
     "version": "0.64.0"
+  },
+  "resolutions": {
+    "tar": "^8.0.2",
+    "glob@npm:^13.0.6": "^14.0.6",
+    "minimatch@npm:^10.2.2": "^11.0.8"
   }
 }

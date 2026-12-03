@@ -11,6 +11,10 @@ the screenshot, hides what is private and writes what happened. Your team gets
 a link with the screenshot, a short replay of the moments before it, the taps,
 the screen they were on, the console and the network calls.
 
+Nabrila has SDKs for React Native and Flutter, and nothing for web or native
+apps. For Flutter, see
+[nabrila_flutter](https://github.com/nabrila/nabrila_flutter).
+
 ## Requirements
 
 - React Native 0.82 or newer with the New Architecture (the module is a Turbo
