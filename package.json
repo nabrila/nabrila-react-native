@@ -1,7 +1,7 @@
 {
   "name": "@nabrila/react-native",
-  "version": "0.2.0",
-  "description": "Instant bug reports with technical context and encrypted links for React Native apps",
+  "version": "0.2.1",
+  "description": "Bug reports from a tester's phone: annotated screenshot, taps, route, console and network calls in one encrypted link.",
   "main": "./lib/module/index.js",
   "types": "./lib/typescript/src/index.d.ts",
   "exports": {
@@ -43,7 +43,14 @@
   "keywords": [
     "react-native",
     "ios",
-    "android"
+    "android",
+    "bug-report",
+    "bug-reporting",
+    "qa",
+    "testing",
+    "screenshot",
+    "session-replay",
+    "expo"
   ],
   "repository": {
     "type": "git",
@@ -54,7 +61,7 @@
   "bugs": {
     "url": "https://github.com/nabrila/nabrila-react-native/issues"
   },
-  "homepage": "https://github.com/nabrila/nabrila-react-native#readme",
+  "homepage": "https://nabrila.com/en/react-native",
   "publishConfig": {
     "registry": "https://registry.npmjs.org/"
   },

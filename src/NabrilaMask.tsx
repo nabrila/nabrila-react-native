@@ -5,7 +5,8 @@ import { MASK_ID } from './tap-resolver.ts';
 /**
  * Marks a zone of the screen that must never leave the phone: the native capture and the replay
  * cover what is inside it, and a tap inside it keeps no coordinates and no label. It is a real
- * native view (`collapsable={false}`) so React Native does not flatten it away.
+ * native view (`collapsable={false}`) so React Native does not flatten it away. The native side finds
+ * it by its `nativeID`, which a screen reader never reads (an `accessibilityLabel` would be spoken).
  */
 export function NabrilaMask({
   children,
@@ -15,7 +16,7 @@ export function NabrilaMask({
   style?: StyleProp<ViewStyle>;
 }) {
   return (
-    <View collapsable={false} accessibilityLabel={MASK_ID} nativeID={MASK_ID} style={style}>
+    <View collapsable={false} nativeID={MASK_ID} style={style}>
       {children}
     </View>
   );

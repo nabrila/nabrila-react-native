@@ -93,6 +93,10 @@ export async function discardSavedReports(): Promise<void> {
   }
 }
 
+const OFF_NOTICE =
+  'Nabrila is off (enabled: false). See https://nabrila.com/en/docs/react-native-sdk#test-builds-only';
+let offNoticeShown = false;
+
 export function start(options: NabrilaOptions): void {
   guard(() => startSdk(options), undefined);
 }
@@ -105,6 +109,12 @@ function startSdk(options: NabrilaOptions): void {
   try {
     if (typeof options !== 'object' || options === null) return;
     if (options.enabled !== true) {
+      // A build that was never meant to report is silent in release; in development the
+      // developer who forgot to switch it on gets one line, once, saying why nothing shows.
+      if (__DEV__ && !offNoticeShown) {
+        offNoticeShown = true;
+        warn(OFF_NOTICE);
+      }
       void discardSavedReports();
       return;
     }
@@ -288,6 +298,7 @@ export function shutdown(): void {
 
 /** `shutdown` and a fresh start of the error count. Not public: the tests and a hot reload use it. */
 export function stop(): void {
+  offNoticeShown = false;
   shutdown();
   resetNavigation();
   resetGuard();

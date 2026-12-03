@@ -2,13 +2,12 @@ import { useState } from 'react';
 import { Button, SafeAreaView, StyleSheet, Text, View } from 'react-native';
 import { Nabrila, NabrilaMask, NabrilaScope } from '@nabrila/react-native';
 
-/** Where reports go. Point it at a local server (`http://10.0.2.2:5173` on the Android emulator) to test. */
-const ENDPOINT = 'https://nabrila.com';
-const APP_KEY = 'nbr_example';
+import { APP_KEY, ENDPOINT, HAS_KEY } from './config';
 
 Nabrila.start({
   appKey: APP_KEY,
-  enabled: true,
+  // Off until you paste your own appKey in src/config.ts.
+  enabled: HAS_KEY,
   endpoint: ENDPOINT,
   network: { captureBodies: true },
   replay: { enabled: true },
@@ -17,7 +16,7 @@ Nabrila.start({
 type Screen = 'home' | 'details';
 
 function Home({ onNavigate }: { onNavigate: () => void }) {
-  const [status, setStatus] = useState('Ready');
+  const [status, setStatus] = useState(HAS_KEY ? 'Ready' : 'Paste your appKey in src/config.ts');
 
   const report = async () => {
     setStatus('Reporting…');

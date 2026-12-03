@@ -1,3 +1,12 @@
+## 0.2.1
+
+- In development (`__DEV__`), a build with `enabled` off writes one line in the
+  console, once, saying the SDK is off and where to read how to turn it on.
+- `NabrilaMask` no longer sets an `accessibilityLabel`, which a screen reader
+  would have spoken: the native side finds it by its `nativeID`.
+- The example app reads its `appKey` from `example/src/config.ts` and starts
+  the SDK only with a real one.
+
 ## 0.2.0
 
 - Screens are named with no code: inside `NabrilaScope` the SDK finds React
