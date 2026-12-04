@@ -48,7 +48,10 @@ export function plan() {
       dir: join(root, 'src', 'generated'),
       links: wanted(join(root, 'src', 'generated'), strings, sources(strings)),
     },
-    { dir: join(root, 'src', 'core'), links: wanted(join(root, 'src', 'core'), core, sources(core)) },
+    {
+      dir: join(root, 'src', 'core'),
+      links: wanted(join(root, 'src', 'core'), core, sources(core)),
+    },
     {
       dir: join(root, 'src', 'engine'),
       links: wanted(join(root, 'src', 'engine'), engine, sources(engine, ENGINE_FILES)),

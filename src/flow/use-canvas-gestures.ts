@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
+import { useLatest } from './use-latest.ts';
 import type { GestureResponderEvent, LayoutChangeEvent } from 'react-native';
 import {
   IDENTITY_VIEW,
@@ -43,8 +44,7 @@ const touchesOf = (event: GestureResponderEvent): Point[] =>
 export function useCanvasGestures(options: Options) {
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
   const [view, setView] = useState<View>(IDENTITY_VIEW);
-  const live = useRef({ ...options, size, view });
-  live.current = { ...options, size, view };
+  const live = useLatest({ ...options, size, view });
   const g = useRef({
     mode: 'idle' as Mode,
     start: { x: 0, y: 0 } as Point,

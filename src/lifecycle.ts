@@ -9,7 +9,15 @@ import { installXhrHook, type XhrHookOptions } from './hooks/xhr.ts';
 import { refreshNavigation, resetNavigation } from './navigation.ts';
 import { afterFirstFrame } from './defer.ts';
 import { flowHost } from './flow/host.ts';
-import { guard, guardAsync, guarded, isOff, reportInternalError, resetGuard, turnOff } from './guard.ts';
+import {
+  guard,
+  guardAsync,
+  guarded,
+  isOff,
+  reportInternalError,
+  resetGuard,
+  turnOff,
+} from './guard.ts';
 import { session } from './session.ts';
 import { requestOpen } from './flow/open-flow.ts';
 import { subscribeShake } from './shake.ts';
@@ -135,7 +143,11 @@ function startSdk(options: NabrilaOptions): void {
       dev('the native module is missing; the SDK stays off.');
       return;
     }
-    if (typeof options.commit === 'string' && options.commit !== '' && commitOf(options.commit) === null)
+    if (
+      typeof options.commit === 'string' &&
+      options.commit !== '' &&
+      commitOf(options.commit) === null
+    )
       dev('the commit must be 7 to 40 hex characters (0-9, a-f); it is left out of the reports.');
     const network = options.network ?? true;
     const replayOptions = options.replay?.enabled === false ? null : (options.replay ?? {});
@@ -156,7 +168,10 @@ function startSdk(options: NabrilaOptions): void {
       keepKeyOnDevice: options.keepKeyOnDevice ?? false,
       captureBodies: typeof network === 'object' && network.captureBodies === true,
       now: monotonicClock(),
-      scheduler: { set: (run, ms) => setTimeout(guarded(run), ms), clear: (h) => clearTimeout(h as number) },
+      scheduler: {
+        set: (run, ms) => setTimeout(guarded(run), ms),
+        clear: (h) => clearTimeout(h as number),
+      },
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       log: dev,
       flow: flowCapabilities(native),

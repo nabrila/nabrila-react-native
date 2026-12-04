@@ -33,7 +33,8 @@ const listeners = new Set<Listener>();
 
 const set = (next: Partial<HostState>) => {
   state = { ...state, ...next };
-  for (const listener of [...listeners]) listener();
+  // A snapshot: a listener may subscribe or leave while this loop runs.
+  for (const listener of Array.from(listeners)) listener();
 };
 
 /**

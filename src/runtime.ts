@@ -79,7 +79,8 @@ export class NabrilaRuntime {
   static set(runtime: NabrilaRuntime | null): void {
     const state = session();
     state.runtime = runtime;
-    for (const listener of [...state.listeners]) listener();
+    // A snapshot: a listener may subscribe or leave while this loop runs.
+    for (const listener of Array.from(state.listeners)) listener();
   }
 
   /** For `useSyncExternalStore`. */
@@ -151,7 +152,7 @@ export class NabrilaRuntime {
 
   setUndelivered(results: readonly UploadResult[]): void {
     this.undelivered = results;
-    for (const listener of [...this.deliveredListeners]) listener();
+    for (const listener of Array.from(this.deliveredListeners)) listener();
   }
 
   /** For `useSyncExternalStore`: tells when {@link undelivered} changes. */

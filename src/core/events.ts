@@ -130,7 +130,12 @@ export class RecordedEvent {
       );
     };
     if (kind === 'tap') {
-      return RecordedEvent.tap({ at, xNorm: num(f.xNorm), yNorm: num(f.yNorm), targetHint: text(f.targetHint) });
+      return RecordedEvent.tap({
+        at,
+        xNorm: num(f.xNorm),
+        yNorm: num(f.yNorm),
+        targetHint: text(f.targetHint),
+      });
     }
     if (kind === 'navigation') {
       const to = text(f.toRoute);
@@ -142,7 +147,8 @@ export class RecordedEvent {
       const message = text(f.message);
       const level = f.level;
       if (message === null) return null;
-      if (level !== 'debug' && level !== 'info' && level !== 'warn' && level !== 'error') return null;
+      if (level !== 'debug' && level !== 'info' && level !== 'warn' && level !== 'error')
+        return null;
       return RecordedEvent.log({ at, level, message, stackTrace: text(f.stackTrace) });
     }
     if (kind === 'http') {

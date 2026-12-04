@@ -111,6 +111,12 @@ describe('recordTouch', () => {
 
   it('never throws on a strange event', () => {
     const runtime = makeRuntime(fakeNative().native);
-    expect(() => recordTouch({} as GestureResponderEvent, runtime)).not.toThrow();
+    // The SDK counts its own error and warns once in development; the app sees nothing.
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(() => recordTouch({} as GestureResponderEvent, runtime)).not.toThrow();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

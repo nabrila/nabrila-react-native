@@ -38,7 +38,13 @@ describe('console hook', () => {
       throw new Error('recorder broke');
     });
     installConsoleHook(record, target);
-    expect(() => target.log('hi')).not.toThrow();
+    // The SDK counts its own error and warns once in development; the app sees nothing.
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(() => target.log('hi')).not.toThrow();
+    } finally {
+      warn.mockRestore();
+    }
     expect(original).toHaveBeenCalledTimes(2);
     expect(record).toHaveBeenCalledTimes(1);
   });

@@ -112,7 +112,10 @@ export function trackNavigation(ref: unknown): void {
  * The `ref` of React Navigation's `NavigationContainer`, from 0.1. Still works, and is no longer
  * needed: the SDK finds the container by itself.
  */
-export const navigationRef: { current: any } = { // eslint-disable-line @typescript-eslint/no-explicit-any
+// `any` on purpose: `<NavigationContainer ref={navigationRef}>` type-checks whatever version of
+// React Navigation the app has. The setter accepts anything and checks it at run time.
+// oxlint-disable-next-line typescript/no-explicit-any
+export const navigationRef: { current: any } = {
   get current() {
     return source === 'app' ? container : null;
   },

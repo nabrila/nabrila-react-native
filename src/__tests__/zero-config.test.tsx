@@ -10,7 +10,11 @@ import type { HttpCall } from '../hooks/xhr';
 import { stop } from '../lifecycle';
 import { Nabrila } from '../Nabrila';
 import { NabrilaScope } from '../NabrilaScope';
-import { currentRootOf, findNavigationContainer, isNavigationContainer } from '../navigation-discovery';
+import {
+  currentRootOf,
+  findNavigationContainer,
+  isNavigationContainer,
+} from '../navigation-discovery';
 import { refreshNavigation, watchAppTree } from '../navigation';
 import { NabrilaRuntime } from '../runtime';
 import type { FiberLike } from '../tap-resolver';
@@ -59,7 +63,7 @@ function fakeContainer(first: string) {
 }
 
 const routes = () =>
-  (NabrilaRuntime.current?.buffer.toJson() as Array<{ kind: string; toRoute?: string }>)
+  ((NabrilaRuntime.current?.buffer.toJson() ?? []) as Array<{ kind: string; toRoute?: string }>)
     .filter((e) => e.kind === 'navigation')
     .map((e) => e.toRoute);
 
@@ -140,7 +144,10 @@ describe('Expo fetch is watched at its native request, not at fetch', () => {
     await Promise.resolve();
     expect(record).not.toHaveBeenCalled();
     expect(() =>
-      installExpoFetchHook({ record, now: () => 0, session: () => 1, captureBodies: false }, undefined)()
+      installExpoFetchHook(
+        { record, now: () => 0, session: () => 1, captureBodies: false },
+        undefined
+      )()
     ).not.toThrow();
   });
 });
@@ -149,7 +156,13 @@ describe('an uncaught error is one failure', () => {
   it('skips the console.error echo React Native makes of the same error', () => {
     type Handler = (error: unknown, isFatal?: boolean) => void;
     const original = (globalThis as { ErrorUtils?: unknown }).ErrorUtils;
-    const target = { log: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
+    const target = {
+      log: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+      debug: jest.fn(),
+    };
     // React Native's own handler: it logs the error again.
     let handler: Handler | undefined = (error) => target.error(error);
     (globalThis as { ErrorUtils?: unknown }).ErrorUtils = {
@@ -277,7 +290,7 @@ describe('with no code from the app', () => {
       refreshNavigation(Date.now() + 5000);
     });
     expect(routes()).toEqual(['Home']);
-    act(() => container.go('Profile'));
+    await act(() => container.go('Profile'));
     expect(routes()).toEqual(['Home', 'Profile']);
   });
 });

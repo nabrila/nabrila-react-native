@@ -16,7 +16,7 @@ jest.mock('../NativeNabrila', () => ({
 
 const KEY = { appKey: 'nbr_test', enabled: true, endpoint: 'https://nabrila.test' };
 const routes = () =>
-  (NabrilaRuntime.current?.buffer.toJson() as Array<{ kind: string; toRoute: string }>).map(
+  ((NabrilaRuntime.current?.buffer.toJson() ?? []) as Array<{ kind: string; toRoute: string }>).map(
     (e) => e.toRoute
   );
 let warn: jest.SpiedFunction<typeof console.warn>;
@@ -133,11 +133,11 @@ describe('native view mark', () => {
     const fake = fakeNative();
     mockCurrent = fake.native;
     Nabrila.start(KEY);
-    expect(fake.native.setNativeViewMark).toHaveBeenCalledWith(
-      ...nativeViewMark()
-    );
+    expect(fake.native.setNativeViewMark).toHaveBeenCalledWith(...nativeViewMark());
     const [veil, edge, label, background, text] = nativeViewMark('es-BO');
-    expect([veil, edge, label, background]).toEqual([0x5964748b, 0xff94a3b8, 0xffffffff, 0xcc1f2937]);
+    expect([veil, edge, label, background]).toEqual([
+      0x5964748b, 0xff94a3b8, 0xffffffff, 0xcc1f2937,
+    ]);
     expect(text).toBe('Vista nativa · puede diferir');
     expect(nativeViewMark('xx')[4]).toBe('Native view · may differ');
   });

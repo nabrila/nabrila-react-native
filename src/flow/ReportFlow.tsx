@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
+import { useLatest } from './use-latest.ts';
 import {
   BackHandler,
   Dimensions,
@@ -69,8 +70,7 @@ export function ReportFlow({ session }: { session: FlowSession }) {
   // The app took the scope away while the flow was open: it ends as if closed, so `open()`
   // resolves and recording starts again. Checked a moment later, as Strict Mode mounts twice.
   const alive = useRef(false);
-  const closeRef = useRef(close);
-  closeRef.current = close;
+  const closeRef = useLatest(close);
   useEffectOnce(() => {
     alive.current = true;
     return () => {
@@ -89,8 +89,7 @@ export function ReportFlow({ session }: { session: FlowSession }) {
     if (step === 1) return setStep(0);
     requestClose();
   };
-  const backRef = useRef(back);
-  backRef.current = back;
+  const backRef = useLatest(back);
   // The system back button never moves the app behind the flow.
   useEffectOnce(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {

@@ -2,6 +2,7 @@
   "name": "@nabrila/react-native",
   "version": "0.2.1",
   "description": "Bug reports from a tester's phone: annotated screenshot, taps, route, console and network calls in one encrypted link.",
+  "type": "commonjs",
   "main": "./lib/module/index.js",
   "types": "./lib/typescript/src/index.d.ts",
   "exports": {
@@ -38,7 +39,16 @@
     "prepare": "node scripts/link-core.mjs && bob build && node scripts/fix-module-imports.mjs",
     "typecheck": "tsc",
     "test": "jest",
-    "link:core": "node scripts/link-core.mjs"
+    "test:coverage": "jest --coverage",
+    "lint": "oxlint -c .oxlintrc.json --deny-warnings src example/src scripts",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "arch": "depcruise src --config .dependency-cruiser.cjs",
+    "deadcode": "knip",
+    "link:core": "node scripts/link-core.mjs",
+    "check:links": "node scripts/link-core.mjs --check",
+    "check:package": "publint --strict --pack npm",
+    "verify": "yarn check:links && yarn format:check && yarn typecheck && yarn lint && yarn arch && yarn deadcode && yarn test:coverage"
   },
   "keywords": [
     "react-native",
@@ -72,7 +82,12 @@
     "@testing-library/react-native": "^14",
     "@types/react": "^19.2.0",
     "del-cli": "^8.0.1",
+    "dependency-cruiser": "^18.8.0",
     "jest": "^29.7.0",
+    "knip": "^6.47.0",
+    "oxlint": "^1.94.0",
+    "prettier": "^3.10.1",
+    "publint": "^0.3.25",
     "react": "19.3.0",
     "react-native": "0.88.1",
     "react-native-builder-bob": "^0.44.1",
@@ -126,7 +141,21 @@
     "modulePathIgnorePatterns": [
       "<rootDir>/example/node_modules",
       "<rootDir>/lib/"
-    ]
+    ],
+    "collectCoverageFrom": [
+      "src/**/*.{ts,tsx}",
+      "!src/{core,engine,generated}/**",
+      "!src/{__tests__,__mocks__}/**",
+      "!src/**/*.d.ts"
+    ],
+    "coverageThreshold": {
+      "global": {
+        "statements": 88,
+        "branches": 78,
+        "functions": 87,
+        "lines": 90
+      }
+    }
   },
   "create-react-native-library": {
     "type": "turbo-module",

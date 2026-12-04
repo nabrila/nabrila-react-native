@@ -7,10 +7,7 @@
     "allowImportingTsExtensions": true,
     "allowUnreachableCode": false,
     "allowUnusedLabels": false,
-    "customConditions": [
-      "nabrila-react-native-source",
-      "react-native-strict-api"
-    ],
+    "customConditions": ["nabrila-react-native-source", "react-native-strict-api"],
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "jsx": "react-jsx",

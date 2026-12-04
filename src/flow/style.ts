@@ -30,6 +30,5 @@ export const glass: ViewStyle = {
   elevation: 6,
 };
 
-export const text: TextStyle = { color: colors.text, fontSize: 15 };
 export const softText: TextStyle = { color: colors.textSoft, fontSize: 14 };
 export const title: TextStyle = { color: colors.text, fontSize: 20, fontWeight: '600' };

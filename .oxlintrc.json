@@ -1,0 +1,34 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "import", "react", "jest"],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "eqeqeq": ["error", "smart"],
+    "no-console": ["error", { "allow": ["warn"] }],
+    "no-control-regex": "error",
+    "no-debugger": "error",
+    "no-eval": "error",
+    "no-unused-vars": "error",
+    "no-var": "error",
+    "import/no-cycle": "error",
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-floating-promises": "off"
+  },
+  "overrides": [
+    {
+      "files": ["src/__tests__/**", "src/__mocks__/**", "example/**", "scripts/**"],
+      "rules": { "no-console": "off" }
+    }
+  ],
+  "ignorePatterns": [
+    "lib/**",
+    "node_modules/**",
+    "coverage/**",
+    "example/android/**",
+    "example/ios/**"
+  ]
+}

@@ -49,10 +49,10 @@ To run the example app on iOS:
 yarn example ios
 ```
 
-Make sure your code passes TypeScript:
+Make sure your code passes every check CI runs in JavaScript:
 
 ```sh
-yarn typecheck
+yarn verify
 ```
 
 Remember to add tests for your change if possible. Run the unit tests by:
@@ -61,15 +61,21 @@ Remember to add tests for your change if possible. Run the unit tests by:
 yarn test
 ```
 
-
-
 ### Scripts
 
 The `package.json` file contains various scripts for common tasks:
 
 - `yarn`: setup project by installing dependencies.
+- `yarn verify`: everything CI checks in JavaScript, in order: the links to the shared core, format, types, lint, architecture, dead code and the tests with their coverage floor.
 - `yarn typecheck`: type-check files with TypeScript.
-- `yarn test`: run unit tests with [Jest](https://jestjs.io/).
+- `yarn lint`: lint with [oxlint](https://oxc.rs/), including the rules of hooks and of refs.
+- `yarn format`: format with [Prettier](https://prettier.io/).
+- `yarn arch`: check the layers with [dependency-cruiser](https://github.com/sverweij/dependency-cruiser) (`src/core` never imports React or React Native).
+- `yarn deadcode`: find unused files, exports and dependencies with [knip](https://knip.dev/).
+- `yarn test`: run unit tests with [Jest](https://jestjs.io/); `yarn test:coverage` adds the coverage floor.
+- `yarn check:package`: check the package as npm gets it with [publint](https://publint.dev/).
+- `swift test --package-path ios-tests`: run the Swift tests on a Mac.
+- `cd example/android && ./gradlew :nabrila_react-native:testDebugUnitTest`: run the Kotlin tests.
 - `yarn example start`: start the Metro server for the example app.
 - `yarn example android`: run the example app on Android.
 - `yarn example ios`: run the example app on iOS.

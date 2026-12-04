@@ -136,7 +136,7 @@ function firstText(fiber: FiberLike, budget = { nodes: 0 }, depth = 0): string |
   if (fiber.tag === HOST_TEXT && typeof fiber.memoizedProps === 'string') {
     return withoutPrivateUse(fiber.memoizedProps);
   }
-  if (/Text$/.test(hostName(fiber))) {
+  if (hostName(fiber).endsWith('Text')) {
     const children = propsOf(fiber).children;
     const own = typeof children === 'number' ? String(children) : children;
     if (typeof own === 'string') return withoutPrivateUse(own);
@@ -205,7 +205,7 @@ function hintFor(start: FiberLike): string | null {
   for (const [index, fiber] of chain.entries()) {
     const label =
       directLabel(fiber) ??
-      (isActionable(fiber) || (index === 0 && /Text$/.test(hostName(fiber)))
+      (isActionable(fiber) || (index === 0 && hostName(fiber).endsWith('Text'))
         ? firstText(fiber)
         : null);
     if (label !== null) return clip(label, MAX_HINT);

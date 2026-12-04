@@ -23,7 +23,10 @@ export class NavigationProbe extends Component {
 
   /** The top of the tree on screen, which holds the app and this probe. */
   private root(): FiberLike | null {
-    const self = this as unknown as { _reactInternals?: FiberLike; _reactInternalFiber?: FiberLike };
+    const self = this as unknown as {
+      _reactInternals?: FiberLike;
+      _reactInternalFiber?: FiberLike;
+    };
     return currentRootOf(self._reactInternals ?? self._reactInternalFiber);
   }
 

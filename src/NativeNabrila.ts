@@ -3,8 +3,7 @@ import { TurboModuleRegistry, type CodegenTypes, type TurboModule } from 'react-
 /**
  * What the native side does for `@nabrila/core`. Codegen types only: the heavy bytes (screenshot,
  * replay video, sealed envelope) never cross to JavaScript, only opaque references and small text.
- * `src/core/ports.ts` is the contract these methods serve; every method is a stub that rejects
- * with `unsupported` until its phase lands.
+ * `src/core/ports.ts` is the contract these methods serve; `src/native-ports.ts` adapts them.
  */
 
 export type NativeScreenshot = {

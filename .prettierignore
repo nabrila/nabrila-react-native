@@ -1,0 +1,10 @@
+lib/
+node_modules/
+coverage/
+.yarn/
+example/android/
+example/ios/
+android/build/
+src/generated/
+ios-tests/.build/
+ios-tests/.swiftpm/

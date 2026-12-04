@@ -67,9 +67,15 @@ describe('an SDK error never reaches the app', () => {
 
   it('Nabrila.open and Nabrila.send resolve instead of rejecting', async () => {
     const runtime = started();
-    Object.defineProperty(runtime, 'inFlight', { get: boom, set: () => undefined });
-    await expect(Nabrila.open()).resolves.toMatchObject({ kind: 'unavailable', reason: 'internal' });
-    await expect(Nabrila.send()).resolves.toMatchObject({ kind: 'unavailable', reason: 'internal' });
+    Object.defineProperty(runtime, 'inFlight', { get: boom, set: () => {} });
+    await expect(Nabrila.open()).resolves.toMatchObject({
+      kind: 'unavailable',
+      reason: 'internal',
+    });
+    await expect(Nabrila.send()).resolves.toMatchObject({
+      kind: 'unavailable',
+      reason: 'internal',
+    });
     expect(internalErrors()).toBe(2);
   });
 
@@ -162,7 +168,7 @@ describe('an SDK error never reaches the app', () => {
       }),
     });
     const runtime = started(fake.native);
-    Object.defineProperty(runtime, 'inFlight', { get: boom, set: () => undefined });
+    Object.defineProperty(runtime, 'inFlight', { get: boom, set: () => {} });
     expect(() => shake?.()).not.toThrow();
     expect(internalErrors()).toBe(1);
   });

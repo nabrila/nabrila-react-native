@@ -1,0 +1,22 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreExportsUsedInFile": true,
+  "workspaces": {
+    ".": {
+      "entry": ["src/__tests__/**/*.{ts,tsx}", "scripts/*.mjs"],
+      "project": ["src/**/*.{ts,tsx}", "scripts/*.mjs"],
+      "ignoreDependencies": ["@react-native/babel-preset"],
+      "ignore": ["src/core/**", "src/engine/**", "src/generated/**"]
+    },
+    "example": {
+      "entry": ["src/**/*.{ts,tsx}"],
+      "project": ["src/**/*.{ts,tsx}"],
+      "ignoreDependencies": [
+        "@babel/preset-env",
+        "@babel/runtime",
+        "@react-native/typescript-config",
+        "metro-config"
+      ]
+    }
+  }
+}

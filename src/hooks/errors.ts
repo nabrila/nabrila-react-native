@@ -1,6 +1,6 @@
 import { guard, reportInternalError } from '../guard.ts';
 import { markRecorded } from './recorded-errors.ts';
-import type { LogRecorder } from './console';
+import type { LogRecorder } from './console.ts';
 
 type Handler = (error: unknown, isFatal?: boolean) => void;
 type ErrorUtilsLike = {

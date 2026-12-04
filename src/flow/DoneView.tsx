@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import {
   AccessibilityInfo,
   Animated,
@@ -30,7 +30,7 @@ export function DoneView(props: {
 }) {
   const { s, result, copySecret } = props;
   const [copy, setCopy] = useState<Copy>(copySecret ? 'copying' : 'unavailable');
-  const fade = useRef(new Animated.Value(0)).current;
+  const [fade] = useState(() => new Animated.Value(0));
 
   const copyLink = async () => {
     if (!copySecret) return;
@@ -108,7 +108,7 @@ const LIGHT_TOP = MARK / 2 + Math.sin(-Math.PI / 4) * (MARK / 2) * 0.86;
  * for less motion.
  */
 function DoneMark() {
-  const t = useRef(new Animated.Value(0)).current;
+  const [t] = useState(() => new Animated.Value(0));
   useEffectOnce(() => {
     let run: Animated.CompositeAnimation | null = null;
     const play = (still: boolean) => {
