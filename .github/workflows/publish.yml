@@ -36,9 +36,11 @@ jobs:
       # Yarn comes from the repository itself (.yarn/releases), not from the runner.
       - run: node .yarn/releases/yarn-4.18.1.cjs install --immutable
       - run: node .yarn/releases/yarn-4.18.1.cjs npm audit --environment production --severity high
-      - run: node .yarn/releases/yarn-4.18.1.cjs typecheck
-      - run: node .yarn/releases/yarn-4.18.1.cjs test --maxWorkers=2
+      # The same gate as CI: links, format, types, lint, architecture, dead code, tests and coverage.
+      - run: node .yarn/releases/yarn-4.18.1.cjs verify
       # Builds lib/ once here; the publish below runs no package scripts while it holds the token.
       - run: node .yarn/releases/yarn-4.18.1.cjs prepare
+      # The package as npm gets it (publint packs it once more, with the build above).
+      - run: node .yarn/releases/yarn-4.18.1.cjs check:package
       - run: npm pack --dry-run --ignore-scripts
       - run: npm publish --access public --ignore-scripts

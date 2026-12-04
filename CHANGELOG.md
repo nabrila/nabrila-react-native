@@ -1,3 +1,14 @@
+## 0.2.2
+
+- The report screens no longer read or write refs while React renders: the
+  latest handlers are kept after each commit, so a render React throws away
+  (concurrent rendering, Strict Mode) never leaks into a gesture, the back
+  button or closing the flow. The animated values are created once.
+- No change to the API, to what a report holds or to the native side.
+- Every release now passes the same checks as CI: format, lint with the rules
+  of hooks, architecture, dead code, tests with a coverage floor, publint, and
+  the Kotlin and Swift unit tests.
+
 ## 0.2.1
 
 - In development (`__DEV__`), a build with `enabled` off writes one line in the
