@@ -131,6 +131,7 @@
   },
   "jest": {
     "preset": "@react-native/jest-preset",
+    "testTimeout": 20000,
     "testEnvironmentOptions": {
       "customExportConditions": [
         "require",

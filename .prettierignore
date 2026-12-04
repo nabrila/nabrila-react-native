@@ -8,3 +8,4 @@ android/build/
 src/generated/
 ios-tests/.build/
 ios-tests/.swiftpm/
+test/fixtures/
