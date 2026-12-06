@@ -38,8 +38,9 @@ internal class ReplayTaker(
       if (frames.isEmpty()) return null
       val origin = if (originMs > 0) originMs else frames.first().atMs
       val packed = ReplayPacker.pack(frames, origin, budgetBytes, ::encodeVideo) ?: return null
+      val written = write(packed)
       kept = true
-      return write(packed)
+      return written
     } finally {
       if (!kept) recorder.resume()
     }

@@ -46,18 +46,18 @@ export class UploadException extends Error {
 }
 
 /** Codes of the API that a retry never changes. */
-const PERMANENT: Record<string, UploadFailure> = {
-  invalid_key: 'invalidKey',
-  suspended: 'suspended',
-  too_large: 'tooLarge',
-  bad_envelope: 'badEnvelope',
-};
+const PERMANENT = new Map<string, UploadFailure>([
+  ['invalid_key', 'invalidKey'],
+  ['suspended', 'suspended'],
+  ['too_large', 'tooLarge'],
+  ['bad_envelope', 'badEnvelope'],
+]);
 
 /** Codes that pass when the team's plan allows it again (D38). */
-const WAIT_FOR_PLAN: Record<string, UploadFailure> = {
-  quota: 'quota',
-  plan_limit: 'planLimit',
-};
+const WAIT_FOR_PLAN = new Map<string, UploadFailure>([
+  ['quota', 'quota'],
+  ['plan_limit', 'planLimit'],
+]);
 
 /** A month's reset is never further away than 31 days. Other codes wait an hour at most. */
 const LONGEST_PLAN_WAIT_S = 32 * 86_400;
@@ -75,19 +75,27 @@ function apiCode(body: string): string | null {
   }
 }
 
+function headerValue(headers: Record<string, string>, lowerName: string): string {
+  if (Object.hasOwn(headers, lowerName)) return headers[lowerName] ?? '';
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lowerName) return v;
+  }
+  return '';
+}
+
 /** The failure of a response that was not a `200` or `201`. */
 export function failureOf(response: UploadResponse, now: Date): UploadException {
   const code = apiCode(response.body);
   const status = response.status;
-  const plan = code === null ? undefined : WAIT_FOR_PLAN[code];
+  const plan = code === null ? undefined : WAIT_FOR_PLAN.get(code);
   const ceiling = plan === undefined ? LONGEST_OTHER_WAIT_S : LONGEST_PLAN_WAIT_S;
-  const header = response.headers['retry-after']?.trim() ?? '';
+  const header = headerValue(response.headers, 'retry-after').trim();
   // The header is the server's word; the engine's rule is the same answer for a proxy that dropped it.
   const seconds = /^[+-]?\d+$/.test(header)
     ? Number(header)
     : uploadRetryAfter(code ?? '', status, now);
   const retryAfter = seconds === null || seconds < 0 ? null : Math.min(seconds, ceiling) * 1000;
-  const permanent = code === null ? undefined : PERMANENT[code];
+  const permanent = code === null ? undefined : PERMANENT.get(code);
   if (permanent !== undefined) return new UploadException(permanent, status, retryAfter, true);
   if (plan !== undefined) return new UploadException(plan, status, retryAfter);
   // Anything else did not come from the API's own refusals: it is a server problem, retried.

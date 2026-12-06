@@ -139,11 +139,12 @@ internal object HttpUpload {
   private fun readText(input: InputStream, moved: () -> Unit): String {
     val out = java.io.ByteArrayOutputStream()
     val buffer = ByteArray(4096)
-    while (true) {
-      val n = input.read(buffer)
+    while (out.size() < MAX_REPLY_BYTES) {
+      val want = minOf(buffer.size, MAX_REPLY_BYTES - out.size())
+      val n = input.read(buffer, 0, want)
       if (n < 0) break
       moved()
-      if (out.size() < MAX_REPLY_BYTES) out.write(buffer, 0, minOf(n, MAX_REPLY_BYTES - out.size()))
+      out.write(buffer, 0, n)
     }
     return out.toString(Charsets.UTF_8.name())
   }

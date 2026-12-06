@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { routeName } from './core/index.ts';
 import { guard } from './guard.ts';
 import { findNavigationContainer } from './navigation-discovery.ts';
 import { NabrilaRuntime } from './runtime.ts';
@@ -8,8 +9,10 @@ import type { FiberLike } from './tap-resolver.ts';
 export function recordRoute(route: string | null | undefined, action = 'navigate'): void {
   guard(() => {
     const runtime = NabrilaRuntime.current;
-    if (!runtime || !route || route === runtime.activeRoute) return;
-    runtime.recordNavigation({ action, fromRoute: runtime.activeRoute, toRoute: route });
+    if (!runtime || !route) return;
+    const clean = routeName(route);
+    if (!clean || clean === runtime.activeRoute) return;
+    runtime.recordNavigation({ action, fromRoute: runtime.activeRoute, toRoute: clean });
   }, undefined);
 }
 

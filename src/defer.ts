@@ -13,18 +13,22 @@ type Idle = (run: () => void, options?: { timeout: number }) => unknown;
 export function afterFirstFrame(work: () => void): () => void {
   let done = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let innerTimer: ReturnType<typeof setTimeout> | undefined;
+  let rafId: number | undefined;
   const once = () => {
     if (done) return;
     done = true;
     if (timer !== undefined) clearTimeout(timer);
+    if (innerTimer !== undefined) clearTimeout(innerTimer);
     work();
   };
   timer = setTimeout(once, LONGEST_WAIT_MS);
   try {
-    requestAnimationFrame(() => {
+    rafId = requestAnimationFrame(() => {
+      if (done) return;
       const idle = (globalThis as { requestIdleCallback?: Idle }).requestIdleCallback;
       if (typeof idle === 'function') idle(once, { timeout: 1000 });
-      else setTimeout(once, 0);
+      else innerTimer = setTimeout(once, 0);
     });
   } catch {
     once();
@@ -33,5 +37,9 @@ export function afterFirstFrame(work: () => void): () => void {
   return () => {
     done = true;
     if (timer !== undefined) clearTimeout(timer);
+    if (innerTimer !== undefined) clearTimeout(innerTimer);
+    if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+    }
   };
 }

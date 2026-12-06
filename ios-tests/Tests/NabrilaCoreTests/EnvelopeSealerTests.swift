@@ -39,7 +39,9 @@ final class EnvelopeSealerTests: XCTestCase {
 
   func testEveryVectorWithAPayloadGivesTheExactEnvelope() throws {
     let withPayload = try vectors().filter { $0["payloadB64"] != nil }
-    XCTAssertEqual(Set(withPayload.map { $0["name"] as! String }), ["plain-json", "no-image"])
+    XCTAssertEqual(
+      Set(withPayload.map { $0["name"] as! String }),
+      ["plain-json", "no-image", "empty-plain", "one-byte-plain", "zero-json-length"])
     for vector in withPayload {
       XCTAssertEqual(try seal(vector), b64(vector["envelopeB64"] as! String), vector["name"] as! String)
     }

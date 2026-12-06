@@ -34,7 +34,12 @@ internal class TextStore(val dir: File) {
 
   private fun fileOf(name: String): File {
     val parts = name.split('/')
-    require(name.isNotEmpty() && !name.contains('\\') && parts.none { it.isEmpty() || it == "." || it == ".." }) {
+    require(
+      name.isNotEmpty() &&
+        !name.contains('\\') &&
+        !name.contains('\u0000') &&
+        parts.none { it.isEmpty() || it == "." || it == ".." },
+    ) {
       "not a store name: $name"
     }
     require(!name.endsWith(TEMP_SUFFIX)) { "reserved suffix: $name" }

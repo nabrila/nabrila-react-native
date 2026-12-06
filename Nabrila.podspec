@@ -15,6 +15,8 @@ Pod::Spec.new do |s|
 
   s.source_files = "ios/**/*.{h,m,mm,swift,cpp}"
   s.private_header_files = "ios/**/*.h"
+  # Apple's privacy manifest: what a report carries and why the free disk space is read.
+  s.resource_bundles = { "NabrilaPrivacyInfo" => ["ios/PrivacyInfo.xcprivacy"] }
   s.swift_version = "5.0"
   s.pod_target_xcconfig = { "DEFINES_MODULE" => "YES" }
 

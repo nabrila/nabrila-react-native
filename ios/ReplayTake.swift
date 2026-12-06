@@ -38,7 +38,12 @@ final class ReplayTaker: @unchecked Sendable {
     }
     guard let packed else { return nil }
     let made = try attachments.create(kind: "replay", ext: packed.isVideo ? "mp4" : "jpegs")
-    try packed.blob.write(to: made.url)
+    do {
+      try packed.blob.write(to: made.url)
+    } catch {
+      try? FileManager.default.removeItem(at: made.url)
+      throw error
+    }
     return TakenReplay(ref: made.ref, bytes: packed.blob.count, metaJson: packed.metaJson)
   }
 

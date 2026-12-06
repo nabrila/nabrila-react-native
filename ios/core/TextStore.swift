@@ -20,7 +20,16 @@ struct TextStore {
     else { return nil }
     url.appendPathComponent(folder, isDirectory: true)
     do {
-      try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+      #if os(iOS)
+        let attributes: [FileAttributeKey: Any] = [
+          .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
+        ]
+        try FileManager.default.createDirectory(
+          at: url, withIntermediateDirectories: true, attributes: attributes)
+        try? FileManager.default.setAttributes(attributes, ofItemAtPath: url.path)
+      #else
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+      #endif
       var values = URLResourceValues()
       values.isExcludedFromBackup = true
       try url.setResourceValues(values)
@@ -33,7 +42,9 @@ struct TextStore {
   /// The text of `name`, or nil when it is not there.
   func read(_ name: String) throws -> String? {
     let url = try file(name)
-    guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+    var isDir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue
+    else { return nil }
     return String(decoding: try Data(contentsOf: url), as: UTF8.self)
   }
 
@@ -44,7 +55,12 @@ struct TextStore {
     let temp = target.deletingLastPathComponent()
       .appendingPathComponent(target.lastPathComponent + Self.tempSuffix)
     do {
-      try Data(text.utf8).write(to: temp)
+      #if os(iOS)
+        try Data(text.utf8).write(
+          to: temp, options: .completeFileProtectionUntilFirstUserAuthentication)
+      #else
+        try Data(text.utf8).write(to: temp)
+      #endif
       if FileManager.default.fileExists(atPath: target.path) {
         _ = try FileManager.default.replaceItemAt(target, withItemAt: temp)
       } else {
@@ -67,7 +83,7 @@ struct TextStore {
 
   private func file(_ name: String) throws -> URL {
     let parts = name.split(separator: "/", omittingEmptySubsequences: false)
-    if name.isEmpty || name.contains("\\") || name.hasSuffix(Self.tempSuffix)
+    if name.isEmpty || name.contains("\\") || name.contains("\0") || name.hasSuffix(Self.tempSuffix)
       || parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." })
     {
       throw NativeError(code: "store_name", message: name)

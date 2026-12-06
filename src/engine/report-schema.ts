@@ -377,7 +377,8 @@ function replay(v: unknown): ReplayMeta | null {
     const frames = raw
       .map((f) => ({ tMs: num(f.tMs), vMs: num(f.vMs) }))
       .filter((f): f is { tMs: number; vMs: number } => f.tMs !== null && f.vMs !== null)
-      .filter((f) => f.tMs >= 0 && f.vMs >= 0);
+      .filter((f) => f.vMs >= 0)
+      .map((f) => ({ tMs: Math.max(0, f.tMs), vMs: f.vMs }));
     if (!frames.length) return null;
     const spent = cost(v.cost);
     return { format: 'mp4', bytes, width, height, frames, ...(spent && { cost: spent }) };
@@ -391,8 +392,9 @@ function replay(v: unknown): ReplayMeta | null {
       const height = size(f.height, MAX_IMAGE_SIDE);
       const format = f.format === 'jpeg' || f.format === 'png' ? f.format : null;
       // A frame with a bad length would shift every frame after it: the replay is dropped.
-      if (tMs === null || tMs < 0 || !bytes || !width || !height || !format) return null;
-      frames.push({ tMs, bytes, format, width, height });
+      // Older Flutter SDKs could emit negative tMs before the first event; clamp to 0 to salvage them.
+      if (tMs === null || !bytes || !width || !height || !format) return null;
+      frames.push({ tMs: Math.max(0, tMs), bytes, format, width, height });
     }
     if (!frames.length) return null;
     const spent = cost(v.cost);

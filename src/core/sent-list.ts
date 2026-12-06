@@ -63,6 +63,12 @@ export class SentList {
     return this.queue.run(async () => {
       const alive = this.prune(await this.read());
       return Object.entries(alive).flatMap(([id, stored]) => {
+        if (
+          typeof stored.key !== 'string' ||
+          typeof stored.endpoint !== 'string' ||
+          typeof stored.appKey !== 'string'
+        )
+          return [];
         const key = fromBase64url(stored.key);
         return key === null
           ? []
@@ -73,7 +79,7 @@ export class SentList {
                 endpoint: stored.endpoint,
                 appKey: stored.appKey,
                 sentAt: Date.parse(stored.sentAt),
-                expiresAt: stored.expiresAt,
+                expiresAt: typeof stored.expiresAt === 'string' ? stored.expiresAt : null,
               },
             ];
       });

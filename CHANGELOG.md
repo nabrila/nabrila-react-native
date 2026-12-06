@@ -1,3 +1,22 @@
+## 0.3.0
+
+- Bundled Apple's iOS privacy manifest (`PrivacyInfo.xcprivacy`) via
+  `Nabrila.podspec`, declaring `DiskSpace` (`E174.1`) and the report data
+  categories collected when a tester taps Send.
+- Android screen capture now runs `PixelCopy` callbacks on a background
+  `HandlerThread` and reuses bitmaps through `ReusePool` (on Samsung Galaxy A51:
+  median main-thread time per replay frame 46–56 ms to 19–26 ms, per report PNG
+  90 ms to 28–44 ms, Java allocations 301.6 KB to 12.6 KB per capture, 0 GCs per
+  150 frames, and native heap peak 30.8 MB to 2.4 MB).
+- iOS screen capture performs a single `UIView` walk with static selectors and
+  moves masking, luma comparison, and JPEG encoding off the main actor; when
+  captures are slow, `ReplayGovernor` spaces frames (`1x` → `1.5x` → `2x`
+  interval) instead of shrinking resolution.
+- Hot-path redaction runs in linear time, `EventBuffer` uses an `O(1)` ring
+  buffer, and console and XHR hooks do less work per call.
+- Hardened SDK state machines, concurrency, visual masking, privacy redaction,
+  and cross-SDK parity locked with shared conformance fixtures.
+
 ## 0.2.2
 
 - The report screens no longer read or write refs while React renders: the

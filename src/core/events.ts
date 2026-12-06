@@ -4,12 +4,15 @@
  */
 
 import { clip } from './clip.ts';
+import { redactSegment } from './redaction.ts';
 
 /** Ring buffer capacity: the viewer keeps the last 150 events too. */
 export const MAX_EVENTS = 150;
 /** Longest log message kept. */
 export const MAX_LOG_MESSAGE = 4000;
 export const MAX_STACK_TRACE = 16_000;
+const MAX_ACTION = 40;
+const MAX_BODY_PREVIEW = 8000;
 const MAX_ROUTE = 300;
 const MAX_URL = 2000;
 const MAX_HINT = 80;
@@ -30,7 +33,8 @@ export class RecordedEvent {
 
   /**
    * `xNorm` and `yNorm` are relative to the screen, `0..1`. Both are `null` for a tap inside a
-   * `NabrilaMask`: where a finger lands on a masked PIN pad tells the PIN.
+   * `NabrilaMask` (or if either coordinate is missing/non-finite): where a finger lands on a masked
+   * PIN pad tells the PIN, and the viewer drops half-null coordinates.
    */
   static tap(args: {
     at: number;
@@ -38,10 +42,15 @@ export class RecordedEvent {
     yNorm: number | null;
     targetHint: string | null;
   }): RecordedEvent {
-    const unit = (v: number | null) => (v === null ? null : Math.min(1, Math.max(0, v)));
+    const placed =
+      args.xNorm !== null &&
+      args.yNorm !== null &&
+      Number.isFinite(args.xNorm) &&
+      Number.isFinite(args.yNorm);
+    const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
     return new RecordedEvent(args.at, 'tap', {
-      xNorm: unit(args.xNorm),
-      yNorm: unit(args.yNorm),
+      xNorm: placed ? clamp01(args.xNorm as number) : null,
+      yNorm: placed ? clamp01(args.yNorm as number) : null,
       targetHint: args.targetHint === null ? null : clip(args.targetHint, MAX_HINT),
     });
   }
@@ -53,7 +62,7 @@ export class RecordedEvent {
     toRoute: string;
   }): RecordedEvent {
     return new RecordedEvent(args.at, 'navigation', {
-      action: args.action,
+      action: clip(args.action, MAX_ACTION),
       ...(args.fromRoute === null ? {} : { fromRoute: clip(args.fromRoute, MAX_ROUTE) }),
       toRoute: clip(args.toRoute, MAX_ROUTE),
     });
@@ -90,19 +99,28 @@ export class RecordedEvent {
   }): RecordedEvent {
     const present = <T>(key: string, value: T | null | undefined) =>
       value === null || value === undefined ? {} : { [key]: value };
+    const whole = (key: string, value: number | null | undefined) =>
+      typeof value === 'number' && Number.isFinite(value) ? { [key]: Math.trunc(value) } : {};
     const headers = (key: string, value: Record<string, string> | null | undefined) =>
       value && Object.keys(value).length > 0 ? { [key]: value } : {};
     return new RecordedEvent(args.at, 'http', {
       method: clip(args.method, 16),
       sanitizedUrl: clip(args.sanitizedUrl, MAX_URL),
-      ...present('statusCode', args.statusCode),
-      durationMs: args.durationMs < 0 ? 0 : args.durationMs,
-      ...present('reqBytes', args.reqBytes),
-      ...present('resBytes', args.resBytes),
+      ...whole('statusCode', args.statusCode),
+      durationMs:
+        Number.isFinite(args.durationMs) && args.durationMs >= 0 ? Math.trunc(args.durationMs) : 0,
+      ...whole('reqBytes', args.reqBytes),
+      ...whole('resBytes', args.resBytes),
       ...headers('reqHeaders', args.reqHeaders),
       ...headers('resHeaders', args.resHeaders),
-      ...present('reqBodyPreview', args.reqBodyPreview),
-      ...present('resBodyPreview', args.resBodyPreview),
+      ...present(
+        'reqBodyPreview',
+        args.reqBodyPreview == null ? null : clip(args.reqBodyPreview, MAX_BODY_PREVIEW)
+      ),
+      ...present(
+        'resBodyPreview',
+        args.resBodyPreview == null ? null : clip(args.resBodyPreview, MAX_BODY_PREVIEW)
+      ),
     });
   }
 
@@ -178,58 +196,72 @@ export class RecordedEvent {
   }
 }
 
-/** In-memory ring buffer. It reaches the disk only through `saved-events.ts`. */
+/**
+ * In-memory ring buffer. It reaches the disk only through `saved-events.ts`. Slots grow up to
+ * `capacity`; once full, `add` overwrites the oldest slot in O(1) and moves `start` on.
+ */
 export class EventBuffer {
-  private events: RecordedEvent[] = [];
+  readonly capacity: number;
+  private slots: RecordedEvent[] = [];
+  /** Index in `slots` of the oldest event (always 0 until the buffer is full). */
+  private start = 0;
 
-  constructor(readonly capacity: number = MAX_EVENTS) {}
+  constructor(capacity: number = MAX_EVENTS) {
+    this.capacity = Number.isFinite(capacity) && capacity > 0 ? Math.trunc(capacity) : 0;
+  }
 
   get length(): number {
-    return this.events.length;
+    return this.slots.length;
   }
 
   /** The newest event, or `null` while empty. */
   get last(): RecordedEvent | null {
-    return this.events.at(-1) ?? null;
+    const size = this.slots.length;
+    return size === 0 ? null : (this.slots[(this.start + size - 1) % size] ?? null);
   }
 
   /** The instant `tMs` counts from, or `null` while empty. */
   get origin(): number | null {
-    return this.events[0]?.at ?? null;
+    return this.slots[this.start]?.at ?? null;
   }
 
   add(event: RecordedEvent): void {
-    this.events.push(event);
-    if (this.events.length > this.capacity) {
-      this.events.splice(0, this.events.length - this.capacity);
+    if (this.slots.length < this.capacity) {
+      this.slots.push(event);
+    } else if (this.capacity > 0) {
+      this.slots[this.start] = event;
+      this.start = (this.start + 1) % this.capacity;
     }
   }
 
   snapshot(): readonly RecordedEvent[] {
-    return [...this.events];
+    return this.start === 0
+      ? [...this.slots]
+      : [...this.slots.slice(this.start), ...this.slots.slice(0, this.start)];
   }
 
   clear(): void {
-    this.events = [];
+    this.slots = [];
+    this.start = 0;
   }
 
   /** Puts `older` before what is already recorded; the oldest go first when it does not fit. */
   prepend(older: readonly RecordedEvent[]): void {
-    this.events = [...older, ...this.events];
-    if (this.events.length > this.capacity) {
-      this.events.splice(0, this.events.length - this.capacity);
-    }
+    const all = [...older, ...this.snapshot()];
+    this.slots = all.length > this.capacity ? all.slice(all.length - this.capacity) : all;
+    this.start = 0;
   }
 
   /** Chronological JSON; `tMs` counts from the oldest kept event. */
   toJson(): Record<string, unknown>[] {
     const origin = this.origin;
-    return origin === null ? [] : this.events.map((event) => event.toJson(origin));
+    return origin === null ? [] : this.snapshot().map((event) => event.toJson(origin));
   }
 }
 
-/** The route name without its query or fragment: an OAuth callback's `#access_token=` must never reach a report. */
+/** The route name without its query or fragment, with secret path segments (emails, JWTs, long tokens) redacted. */
 export function routeName(route: string): string {
   const cut = route.search(/[?#]/);
-  return cut < 0 ? route : route.slice(0, cut);
+  const path = cut < 0 ? route : route.slice(0, cut);
+  return path.split('/').map(redactSegment).join('/');
 }

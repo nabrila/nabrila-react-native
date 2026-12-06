@@ -14,12 +14,17 @@ function show(value: unknown): string {
   try {
     return JSON.stringify(value) ?? String(value);
   } catch {
-    return String(value);
+    try {
+      return String(value);
+    } catch {
+      return '[unserializable]';
+    }
   }
 }
 
 /** The text of `console.*` arguments and the stack of the first error among them. */
 export function formatArgs(args: readonly unknown[]): { message: string; stack?: string } {
+  if (args.length === 1 && typeof args[0] === 'string') return { message: args[0] };
   const error = args.find((arg): arg is Error => arg instanceof Error);
   return { message: args.map(show).join(' '), stack: error?.stack };
 }

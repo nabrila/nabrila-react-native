@@ -60,6 +60,7 @@ export function ReportFlow({ session }: { session: FlowSession }) {
   const dirty = annotations.length > 0 || pointed !== null || kind !== null || note.trim() !== '';
 
   const closed = useRef(false);
+  const sending = useRef(false);
   const close = useCallback(() => {
     if (closed.current) return;
     closed.current = true;
@@ -75,6 +76,7 @@ export function ReportFlow({ session }: { session: FlowSession }) {
     alive.current = true;
     return () => {
       alive.current = false;
+      if (closed.current) return;
       setTimeout(() => {
         if (!alive.current) closeRef.current();
       }, 0);
@@ -84,6 +86,7 @@ export function ReportFlow({ session }: { session: FlowSession }) {
   const requestClose = () => (dirty ? setAsking(true) : close());
 
   const back = () => {
+    if (asking) return setAsking(false);
     if (phase === 'sending') return;
     if (phase !== 'editing') return close();
     if (step === 1) return setStep(0);
@@ -99,7 +102,10 @@ export function ReportFlow({ session }: { session: FlowSession }) {
     return () => subscription.remove();
   });
 
-  const aspect = session.png ? session.png.width / session.png.height : windowAspect();
+  const aspect =
+    session.png && session.png.width > 0 && session.png.height > 0
+      ? session.png.width / session.png.height
+      : windowAspect();
 
   /** Takes the screen again with the drawings on it, from the view that shows only them. */
   const burn = (): Promise<Screenshot> =>
@@ -118,23 +124,28 @@ export function ReportFlow({ session }: { session: FlowSession }) {
     });
 
   const send = async () => {
-    if (phase === 'sending') return;
+    if (sending.current || phase === 'sending') return;
+    sending.current = true;
     setPhase('sending');
-    const sent = await shipment.send(
-      { note, kind, element: pointed ? { ...pointed } : null },
-      annotations.length > 0 && session.imageUri ? burn : null
-    );
-    if (sent.kind === 'sent') {
-      outcome.current = sent;
-      setResult(sent.result);
-      setPhase('done');
-    } else if (sent.kind === 'failed') {
-      outcome.current = sent;
-      setFailed({ failure: sent.failure, saved: sent.saved, drawingLost: false });
-      setPhase('failed');
-    } else {
-      setFailed({ failure: 'server', saved: false, drawingLost: true });
-      setPhase('failed');
+    try {
+      const sent = await shipment.send(
+        { note, kind, element: pointed ? { ...pointed } : null },
+        annotations.length > 0 && session.imageUri ? burn : null
+      );
+      if (sent.kind === 'sent') {
+        outcome.current = sent;
+        setResult(sent.result);
+        setPhase('done');
+      } else if (sent.kind === 'failed') {
+        outcome.current = sent;
+        setFailed({ failure: sent.failure, saved: sent.saved, drawingLost: false });
+        setPhase('failed');
+      } else {
+        setFailed({ failure: 'server', saved: false, drawingLost: true });
+        setPhase('failed');
+      }
+    } finally {
+      sending.current = false;
     }
   };
 

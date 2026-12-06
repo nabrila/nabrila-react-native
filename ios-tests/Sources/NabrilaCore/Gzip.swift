@@ -7,28 +7,48 @@ import Foundation
 /// the video are already compressed.
 enum Gzip {
   static func compress(_ bytes: Data) throws -> Data {
-    var out = Data([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff])
-    out.append(try deflate(bytes))
-    out.append(littleEndian(crc32(bytes)))
-    out.append(littleEndian(UInt32(truncatingIfNeeded: bytes.count)))
-    return out
-  }
-
-  /// Raw deflate. The empty input is the one fixed block `03 00`, which `compression` does not make.
-  private static func deflate(_ bytes: Data) throws -> Data {
-    if bytes.isEmpty { return Data([0x03, 0x00]) }
-    // Room for the worst case (stored blocks), so the one-shot call never runs out.
-    let capacity = bytes.count + bytes.count / 8 + 1024
-    var output = Data(count: capacity)
-    let written = output.withUnsafeMutableBytes { dst in
-      bytes.withUnsafeBytes { src in
-        compression_encode_buffer(
-          dst.bindMemory(to: UInt8.self).baseAddress!, capacity,
-          src.bindMemory(to: UInt8.self).baseAddress!, bytes.count, nil, COMPRESSION_ZLIB)
+    let headerSize = 10
+    let trailerSize = 8
+    // Room for the worst case (stored blocks), so one-shot deflate and framing share one allocation.
+    let maxDeflate = bytes.isEmpty ? 2 : bytes.count + bytes.count / 8 + 1024
+    var out = Data(count: headerSize + maxDeflate + trailerSize)
+    let written: Int
+    if bytes.isEmpty {
+      out.withUnsafeMutableBytes { dst in
+        let base = dst.bindMemory(to: UInt8.self).baseAddress!
+        base[headerSize] = 0x03
+        base[headerSize + 1] = 0x00
       }
+      written = 2
+    } else {
+      written = out.withUnsafeMutableBytes { dst in
+        bytes.withUnsafeBytes { src in
+          compression_encode_buffer(
+            dst.bindMemory(to: UInt8.self).baseAddress!.advanced(by: headerSize), maxDeflate,
+            src.bindMemory(to: UInt8.self).baseAddress!, bytes.count, nil, COMPRESSION_ZLIB)
+        }
+      }
+      guard written > 0 else { throw NativeError(code: "gzip_failed") }
     }
-    guard written > 0 else { throw NativeError(code: "gzip_failed") }
-    return output.prefix(written)
+    let crc = crc32(bytes)
+    let isize = UInt32(truncatingIfNeeded: bytes.count)
+    let trailerAt = headerSize + written
+    out.withUnsafeMutableBytes { dst in
+      let base = dst.bindMemory(to: UInt8.self).baseAddress!
+      base[0] = 0x1f; base[1] = 0x8b; base[2] = 0x08; base[3] = 0x00
+      base[4] = 0x00; base[5] = 0x00; base[6] = 0x00; base[7] = 0x00
+      base[8] = 0x00; base[9] = 0xff
+      base[trailerAt] = UInt8(crc & 0xff)
+      base[trailerAt + 1] = UInt8((crc >> 8) & 0xff)
+      base[trailerAt + 2] = UInt8((crc >> 16) & 0xff)
+      base[trailerAt + 3] = UInt8((crc >> 24) & 0xff)
+      base[trailerAt + 4] = UInt8(isize & 0xff)
+      base[trailerAt + 5] = UInt8((isize >> 8) & 0xff)
+      base[trailerAt + 6] = UInt8((isize >> 16) & 0xff)
+      base[trailerAt + 7] = UInt8((isize >> 24) & 0xff)
+    }
+    out.count = trailerAt + trailerSize
+    return out
   }
 
   private static let table: [UInt32] = (0..<256).map { index -> UInt32 in
@@ -39,11 +59,12 @@ enum Gzip {
 
   static func crc32(_ bytes: Data) -> UInt32 {
     var crc: UInt32 = 0xffff_ffff
-    for byte in bytes { crc = table[Int((crc ^ UInt32(byte)) & 0xff)] ^ (crc >> 8) }
+    bytes.withUnsafeBytes { raw in
+      guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+      for i in 0..<bytes.count {
+        crc = table[Int((crc ^ UInt32(ptr[i])) & 0xff)] ^ (crc >> 8)
+      }
+    }
     return ~crc
-  }
-
-  private static func littleEndian(_ value: UInt32) -> Data {
-    Data((0..<4).map { UInt8((value >> (8 * UInt32($0))) & 0xff) })
   }
 }

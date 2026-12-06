@@ -3,7 +3,7 @@
 import type { ReportFramework, ReportKind } from '../engine/report-schema.ts';
 import { clip } from './clip.ts';
 import type { EventBuffer } from './events.ts';
-import { isSensitiveName, REDACTED } from './redaction.ts';
+import { isSensitiveName, REDACTED, redactText } from './redaction.ts';
 
 export const MAX_NOTE_LENGTH = 1000;
 /** Most pairs of app context kept in a report. */
@@ -52,14 +52,20 @@ export function commitOf(value: string): string | null {
  * value removes the key.
  */
 export function putContext(context: Map<string, string>, key: string, value: unknown): void {
-  const name = clip(key.trim(), MAX_CONTEXT_KEY);
+  const trimmed = key.trim();
+  const name = clip(trimmed, MAX_CONTEXT_KEY);
   if (name === '') return;
   if (value === null || value === undefined) {
     context.delete(name);
     return;
   }
   if (!context.has(name) && context.size >= MAX_CONTEXT_ENTRIES) return;
-  context.set(name, isSensitiveName(name) ? REDACTED : clip(String(value), MAX_CONTEXT_VALUE));
+  context.set(
+    name,
+    isSensitiveName(trimmed) || isSensitiveName(name)
+      ? REDACTED
+      : clip(redactText(String(value)), MAX_CONTEXT_VALUE)
+  );
 }
 
 export type ManifestInput = {
@@ -97,7 +103,7 @@ export function buildManifest(input: ManifestInput): Record<string, unknown> {
       ...(app.frameworkVersion === null
         ? {}
         : { frameworkVersion: clip(app.frameworkVersion, 40) }),
-      sdkVersion: app.sdkVersion,
+      sdkVersion: clip(app.sdkVersion, 40),
       ...(input.activeRoute === null ? {} : { activeRoute: clip(input.activeRoute, 300) }),
       ...(commit ? { commit } : {}),
     },

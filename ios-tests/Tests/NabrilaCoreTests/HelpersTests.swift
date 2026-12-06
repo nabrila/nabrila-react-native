@@ -85,7 +85,9 @@ final class HelpersTests: XCTestCase {
     XCTAssertEqual(maskRect(CGRect(x: 10, y: 20, width: 50, height: 50), in: picture), CGRect(x: 10, y: 20, width: 50, height: 50))
     XCTAssertEqual(maskRect(CGRect(x: -100, y: -100, width: 150, height: 150), in: picture), CGRect(x: 0, y: 0, width: 50, height: 50))
     XCTAssertNil(maskRect(CGRect(x: 500, y: 0, width: 50, height: 50), in: picture))
-    XCTAssertNil(maskRect(CGRect(x: 5, y: 5, width: 0.5, height: 50), in: picture))
+    // Sub-point views still map to visible pixels at Retina scales (e.g. 0.5pt -> 1.5px at 3x).
+    XCTAssertEqual(maskRect(CGRect(x: 5, y: 5, width: 0.5, height: 50), in: picture), CGRect(x: 5, y: 5, width: 0.5, height: 50))
+    XCTAssertNil(maskRect(CGRect(x: 5, y: 5, width: 0, height: 50), in: picture))
   }
 
   func testLightAreasGetTheLightPlaceholder() {

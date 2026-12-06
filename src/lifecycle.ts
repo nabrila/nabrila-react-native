@@ -215,7 +215,10 @@ function begin(runtime: NabrilaRuntime, unhookNetwork: () => void): void {
       // start; otherwise a remote shutdown would be permanent.
       const config = runtime.config;
       turnOff();
-      deferral(() => void guardAsync(() => config.apply(() => undefined), undefined, true));
+      const cancelRefresh = deferral(
+        () => void guardAsync(() => config.apply(() => undefined), undefined, true)
+      );
+      if (cancelRefresh) session().teardown.push(cancelRefresh);
       return;
     }
     if (!sdk.network) unhookNetwork();
@@ -259,29 +262,46 @@ function hook(runtime: NabrilaRuntime, watchNetwork: boolean): () => void {
     };
     teardown.push(() => unhookNetwork());
   }
-  if (runtime.shake) {
+  let unsubShake: (() => void) | null = null;
+  const startShake = () => {
+    if (!runtime.shake || unsubShake) return;
     // A shake opens the report, unless the flow is already open.
     try {
-      teardown.push(
-        subscribeShake(() => {
-          if (runtime.inFlight === null) {
-            ensureHooks();
-            void requestOpen(runtime);
-          }
-        })
-      );
+      unsubShake = subscribeShake(() => {
+        if (runtime.inFlight === null) {
+          ensureHooks();
+          void requestOpen(runtime);
+        }
+      });
     } catch {
       // An older native build without the sensor: the button still works.
     }
-  }
+  };
+  const stopShake = () => {
+    if (!unsubShake) return;
+    const stopCurrent = unsubShake;
+    unsubShake = null;
+    try {
+      stopCurrent();
+    } catch {
+      // Best effort.
+    }
+  };
+  startShake();
+  teardown.push(stopShake);
   const subscription = AppState.addEventListener(
     'change',
     guarded((state) => {
+      if (state === 'background' || state === 'inactive') {
+        // Stop the accelerometer while away so it never drains battery or fires in background.
+        stopShake();
+      }
       if (state === 'background') {
         // The system may end the app from here: keep the last events for the next start.
         void guardAsync(() => runtime.saveEvents(), undefined);
       }
       if (state !== 'active') return;
+      startShake();
       ensureHooks();
       void guardAsync(() => runtime.delivery.drain(), undefined);
     })

@@ -11,9 +11,12 @@ struct SealedReport {
 /// PNG and the replay are optional (the same as `buildPayload` in `envelope.ts` and `envelope.dart`).
 enum PayloadBuilder {
   static func build(json: Data, png: Data?, replay: Data?) -> Data {
-    var out = Data()
+    var out = Data(capacity: 4 + json.count + (png?.count ?? 0) + (replay?.count ?? 0))
     let length = UInt32(json.count)
-    out.append(contentsOf: [24, 16, 8, 0].map { UInt8((length >> $0) & 0xff) })
+    out.append(UInt8((length >> 24) & 0xff))
+    out.append(UInt8((length >> 16) & 0xff))
+    out.append(UInt8((length >> 8) & 0xff))
+    out.append(UInt8(length & 0xff))
     out.append(json)
     if let png { out.append(png) }
     if let replay { out.append(replay) }

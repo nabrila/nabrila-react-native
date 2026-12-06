@@ -29,15 +29,17 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
     capture, { reactApplicationContext.currentActivity }, pool,
     signals = DeviceSignals(reactContext)::read,
   )
-  private var replayVideoQuality = 0.5
-  private val taker = ReplayTaker(recorder, attachments, VideoEncoder(reactContext.cacheDir)) { replayVideoQuality }
+  @Volatile private var replayVideoQuality = 0.5
+  private val videoEncoder = VideoEncoder(reactContext.cacheDir)
+  private val taker = ReplayTaker(recorder, attachments, videoEncoder) { replayVideoQuality }
 
   init {
-    // Leftovers of a process killed mid-write, and captures nobody can ask for any more.
+    // Leftovers of a process killed mid-write/mid-encode, and captures nobody can ask for any more.
     pool.execute {
       try {
         outbox.deleteLeftovers()
         attachments.deleteAll()
+        videoEncoder.deleteLeftovers()
       } catch (_: Throwable) {
       }
     }
@@ -50,6 +52,7 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
     UiThreadUtil.runOnUiThread { recorder.stop() }
     taker.shutdown()
     pool.shutdown()
+    capture.close()
     super.invalidate()
   }
 
@@ -84,15 +87,27 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
     UiThreadUtil.runOnUiThread {
       capture.start(reactApplicationContext.currentActivity, maxSide) { bitmap, error ->
         if (bitmap == null) return@start promise.fail(error ?: NativeFailure(NativeFailure.CAPTURE_FAILED, null), NativeFailure.CAPTURE_FAILED)
-        // The PNG is written off the main thread.
-        work(promise, NativeFailure.CAPTURE_FAILED) {
-          val shot = capture.save(bitmap)
-          Arguments.createMap().apply {
-            putString("ref", shot.ref)
-            putDouble("bytes", shot.bytes.toDouble())
-            putDouble("width", shot.width.toDouble())
-            putDouble("height", shot.height.toDouble())
+        // Runs on the capture thread (the masks are already painted); the PNG is written on the pool.
+        try {
+          pool.execute {
+            try {
+              val shot = capture.save(bitmap)
+              settle(
+                promise,
+                Arguments.createMap().apply {
+                  putString("ref", shot.ref)
+                  putDouble("bytes", shot.bytes.toDouble())
+                  putDouble("width", shot.width.toDouble())
+                  putDouble("height", shot.height.toDouble())
+                }
+              )
+            } catch (e: Throwable) {
+              promise.fail(e, NativeFailure.CAPTURE_FAILED)
+            }
           }
+        } catch (e: Throwable) {
+          bitmap.recycle()
+          promise.fail(e, NativeFailure.CAPTURE_FAILED)
         }
       }
     }
@@ -116,8 +131,11 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
 
   override fun releaseAttachment(ref: String, promise: Promise) =
     work(promise, NativeFailure.IO) {
-      attachments.release(ref)
-      taker.released(ref)
+      try {
+        attachments.release(ref)
+      } finally {
+        taker.released(ref)
+      }
     }
 
   override fun attachmentUri(ref: String, promise: Promise) = work(promise, NativeFailure.IO) {
@@ -229,7 +247,11 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
   }
 
   private fun replayConfigOf(options: ReadableMap): ReplayConfig {
-    fun number(name: String, default: Double) = if (options.hasKey(name)) options.getDouble(name) else default
+    fun number(name: String, default: Double): Double {
+      if (!options.hasKey(name)) return default
+      val value = options.getDouble(name)
+      return if (value.isFinite()) value else default
+    }
     replayVideoQuality = number("videoQuality", 0.5).coerceIn(0.05, 1.0)
     return ReplayConfig(
       frameIntervalMs = number("frameIntervalMs", 1000.0).toLong().coerceAtLeast(100),
@@ -268,7 +290,14 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
 
   // The outbox rejects anything but a plain name, so a body file never leaves the folder.
   private fun outboxFile(name: String): File {
-    require(name.isNotEmpty() && !name.contains('/') && !name.contains('\\') && name != "." && name != "..") {
+    require(
+      name.isNotEmpty() &&
+        !name.contains('/') &&
+        !name.contains('\\') &&
+        !name.contains('\u0000') &&
+        name != "." &&
+        name != "..",
+    ) {
       "not a plain file name: $name"
     }
     return File(outbox.dir, name)

@@ -29,7 +29,9 @@ internal class ReplayBuffer(private val maxFrames: Int, private val maxBytes: In
     val stored = if (same) ReplayFrame(frame.atMs, last!!.bytes, frame.width, frame.height, frame.format) else frame
     frames.addLast(stored)
     bytes += stored.bytes.size
-    while (frames.size > maxFrames || bytes > maxBytes) bytes -= frames.removeFirst().bytes.size
+    while (frames.isNotEmpty() && (frames.size > maxFrames || bytes > maxBytes)) {
+      bytes -= frames.removeFirst().bytes.size
+    }
     return true
   }
 
@@ -71,7 +73,9 @@ internal object ReplayPacker {
   const val ASPECT_TOLERANCE = 0.02
 
   private fun sameShape(f: ReplayFrame, last: ReplayFrame): Boolean {
-    if (f.format != "jpeg") return false
+    if (f.format != "jpeg" || f.width <= 0 || f.height <= 0 || last.width <= 0 || last.height <= 0) {
+      return false
+    }
     if ((f.width > f.height) != (last.width > last.height)) return false
     val ratio = last.width.toDouble() / last.height
     return Math.abs(f.width.toDouble() / f.height - ratio) <= ASPECT_TOLERANCE * ratio
@@ -82,7 +86,8 @@ internal object ReplayPacker {
    * starts over, but a smaller scale (the governor's steps) does not.
    */
   fun sameShapeRun(frames: List<ReplayFrame>): List<ReplayFrame> {
-    val last = frames.lastOrNull()?.takeIf { it.format == "jpeg" } ?: return emptyList()
+    val last = frames.lastOrNull()?.takeIf { it.format == "jpeg" && it.width > 0 && it.height > 0 }
+      ?: return emptyList()
     var start = frames.size - 1
     while (start > 0 && sameShape(frames[start - 1], last)) start--
     return frames.subList(start, frames.size)
@@ -92,13 +97,14 @@ internal object ReplayPacker {
    * The biggest frame of [run] sets the video size (the first one on a tie): it gives the sharpest
    * video, and a smaller frame is enlarged when encoded.
    */
-  fun videoSize(run: List<ReplayFrame>): Pair<Int, Int> {
-    val biggest = run.maxByOrNull { it.width.toLong() * it.height }!!
+  fun videoSize(run: List<ReplayFrame>): Pair<Int, Int>? {
+    val biggest = run.maxByOrNull { it.width.toDouble() * it.height.toDouble() } ?: return null
     return biggest.width to biggest.height
   }
 
   /** The newest [frames] whose bytes fit in [budget], oldest first. */
   fun framesWithin(frames: List<ReplayFrame>, budget: Int): List<ReplayFrame> {
+    if (budget <= 0) return emptyList()
     val kept = ArrayList<ReplayFrame>()
     var used = 0L
     for (frame in frames.asReversed()) {
@@ -119,7 +125,7 @@ internal object ReplayPacker {
     budget: Int,
     encode: (jpegs: List<ByteArray>, times: List<Int>, width: Int, height: Int) -> ByteArray?,
   ): PackedReplay? {
-    if (frames.isEmpty()) return null
+    if (frames.isEmpty() || budget <= 0) return null
     var run = sameShapeRun(frames)
     var video = video(run, encode)
     // Too long for the budget: keep halving to the newest frames.
@@ -133,9 +139,11 @@ internal object ReplayPacker {
       }
     }
     // Some encoders ignore the quality asked for; a video heavier than its own frames is not worth it.
-    if (video != null && video.bytes.size > run.sumOf { it.bytes.size }) video = null
+    if (video != null && video.bytes.size.toLong() > run.sumOf { it.bytes.size.toLong() }) video = null
     if (video != null) {
-      val points = run.indices.joinToString(",") { i -> """{"tMs":${run[i].atMs - originMs},"vMs":${video.times[i]}}""" }
+      val points = run.indices.joinToString(",") { i ->
+        """{"tMs":${maxOf(0L, run[i].atMs - originMs)},"vMs":${video.times[i]}}"""
+      }
       val meta = """{"format":"mp4","bytes":${video.bytes.size},"width":${video.width},"height":${video.height},"frames":[$points]}"""
       return PackedReplay(video.bytes, meta, true)
     }
@@ -148,9 +156,22 @@ internal object ReplayPacker {
       at += f.bytes.size
     }
     val points = kept.joinToString(",") { f ->
-      """{"tMs":${f.atMs - originMs},"bytes":${f.bytes.size},"format":"${f.format}","width":${f.width},"height":${f.height}}"""
+      """{"tMs":${maxOf(0L, f.atMs - originMs)},"bytes":${f.bytes.size},"format":${jsonString(f.format)},"width":${f.width},"height":${f.height}}"""
     }
     return PackedReplay(blob, """{"format":"images","frames":[$points]}""", false)
+  }
+
+  private fun jsonString(value: String): String {
+    val sb = StringBuilder(value.length + 2).append('"')
+    for (ch in value) {
+      when {
+        ch == '"' -> sb.append("\\\"")
+        ch == '\\' -> sb.append("\\\\")
+        ch.code < 0x20 -> sb.append(String.format(java.util.Locale.ROOT, "\\u%04x", ch.code))
+        else -> sb.append(ch)
+      }
+    }
+    return sb.append('"').toString()
   }
 
   private class Video(val bytes: ByteArray, val times: List<Int>, val width: Int, val height: Int)
@@ -160,13 +181,13 @@ internal object ReplayPacker {
     encode: (List<ByteArray>, List<Int>, Int, Int) -> ByteArray?,
   ): Video? {
     if (run.size < 2) return null
+    val (width, height) = videoSize(run) ?: return null
     val times = videoTimes(run)
-    val (width, height) = videoSize(run)
     val bytes = try {
       encode(run.map { it.bytes }, times, width, height)
     } catch (e: Exception) {
       null
-    } ?: return null
+    }?.takeIf { it.isNotEmpty() } ?: return null
     return Video(bytes, times, width, height)
   }
 }

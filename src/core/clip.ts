@@ -3,6 +3,7 @@
  * not valid Unicode and breaks the viewer.
  */
 export function clip(value: string, max: number): string {
+  if (max <= 0) return '';
   if (value.length <= max) return value;
   let end = max;
   if (end > 0) {

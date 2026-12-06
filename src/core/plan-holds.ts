@@ -7,14 +7,22 @@ import type { PendingReport } from './pending-report.ts';
  * goes out, the plan let reports in again and the waiting ones are due now.
  */
 export class PlanHolds {
-  /** Some saved report waits for the plan; until one does, a send never lists the outbox to wake them. */
+  /** Some saved report waits for the plan; until one does (once scanned), a send never lists the outbox to wake them. */
   planHolds = false;
+  /** False until either a drain or a wake has inspected the outbox on disk (handles cold restarts). */
+  private scanned = false;
 
   constructor(
     private readonly outbox: ReportOutbox,
     private readonly claimed: ReadonlySet<string>,
     private readonly drainIfIdle: () => void
   ) {}
+
+  /** Records what a drain pass observed on disk. */
+  markScanned(hasHeld: boolean): void {
+    this.scanned = true;
+    this.planHolds = hasHeld;
+  }
 
   /** `refused` was refused while the tester watched: the others for the same app wait as long. */
   async holdOthers(refused: PendingReport): Promise<void> {
@@ -27,14 +35,20 @@ export class PlanHolds {
 
   /** `sent` went out: waiting reports for the same app are due now. True when it woke any. */
   async wake(sent: PendingReport): Promise<boolean> {
-    if (!this.planHolds) return false;
+    if (this.scanned && !this.planHolds) return false;
     let woke = false;
+    let remainingHeld = false;
     for (const other of await this.outbox.pending()) {
       if (other.sent || !other.waitsForPlan || other.name === sent.name) continue;
-      if (this.claimed.has(other.name) || !other.sameDestination(sent)) continue;
+      if (this.claimed.has(other.name) || !other.sameDestination(sent)) {
+        remainingHeld = true;
+        continue;
+      }
       await other.retryNow();
       woke = true;
     }
+    this.scanned = true;
+    this.planHolds = remainingHeld;
     if (woke) this.drainIfIdle();
     return woke;
   }

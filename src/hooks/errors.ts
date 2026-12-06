@@ -12,9 +12,13 @@ const errorUtils = (): ErrorUtilsLike | undefined =>
   (globalThis as { ErrorUtils?: ErrorUtilsLike }).ErrorUtils;
 
 function describe(error: unknown): { message: string; stack?: string } {
-  if (error instanceof Error)
-    return { message: `${error.name}: ${error.message}`, stack: error.stack };
-  return { message: String(error) };
+  try {
+    if (error instanceof Error)
+      return { message: `${error.name}: ${error.message}`, stack: error.stack };
+    return { message: String(error) };
+  } catch {
+    return { message: '[unserializable]' };
+  }
 }
 
 export type ErrorHook = {

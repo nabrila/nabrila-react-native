@@ -180,4 +180,23 @@ class HttpUploadTest {
       assertEquals("io", e.code)
     }
   }
+
+  @Test
+  fun stopsReadingResponseBodyAtMaxReplyBytesWithoutDrainingForever() {
+    // Server streams 64 KiB and then hangs for 5 seconds without closing; HttpUpload must return
+    // immediately once 64 KiB is read instead of waiting for EOF or timing out.
+    answer = { socket ->
+      val out = socket.getOutputStream()
+      out.write("HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n".toByteArray())
+      out.write(ByteArray(64 * 1024) { 'x'.code.toByte() })
+      out.flush()
+      try { Thread.sleep(5_000) } catch (_: InterruptedException) {}
+    }
+    val started = System.nanoTime()
+    val reply = HttpUpload.send(spec("/huge", null, "GET", idle = 2_000, total = 2_000, ceiling = 3_000))
+    val elapsedMs = (System.nanoTime() - started) / 1_000_000
+    assertEquals(200, reply.status)
+    assertEquals(64 * 1024, reply.body.length)
+    assertTrue("expected immediate return at 64 KiB cap, took ${elapsedMs}ms", elapsedMs < 1_500)
+  }
 }

@@ -45,6 +45,13 @@ enum ScreenCapture {
   /// The key window drawn at the screen's scale, lowered so the longest side stays within
   /// `maxSide` pixels and never above `maxScale`, with every mask painted over.
   static func render(maxSide: CGFloat, maxScale: CGFloat?, options: MaskOptions) throws -> UIImage {
+    try snapshot(maxSide: maxSide, maxScale: maxScale, options: options).finish()
+  }
+
+  /// The main-thread half of `render`: reads the view tree (the boxes to hide) and draws the window
+  /// once. The masks are painted later, by `PendingShot.finish`, from the bitmap alone, so it can
+  /// run on another queue.
+  static func snapshot(maxSide: CGFloat, maxScale: CGFloat?, options: MaskOptions) throws -> PendingShot {
     guard let window = keyWindow() else {
       throw NativeFailure(code: "capture_failed", message: "there is no window to capture")
     }
@@ -61,29 +68,14 @@ enum ScreenCapture {
     // viewer refuses.
     format.preferredRange = .standard
     let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
-    let boxes = masks(in: window, options: options).compactMap {
-      maskRect($0.convert($0.bounds, to: window), in: bounds)
-    }
-
+    let mark = nativeMark
+    let found = scan(window, options: options, wantNative: mark != nil)
+    let boxes = found.masks.compactMap { maskRect($0.convert($0.bounds, to: window), in: bounds) }
+    let nativeBoxes = found.natives.compactMap { maskRect($0.convert($0.bounds, to: window), in: bounds) }
     let shot = renderer.image { _ in
       window.drawHierarchy(in: bounds, afterScreenUpdates: false)
     }
-    let nativeBoxes = nativeMark == nil ? [] : nativeViews(in: window).compactMap {
-      maskRect($0.convert($0.bounds, to: window), in: bounds)
-    }
-    // The masks are painted on the picture, not on the window, so the app never flickers.
-    if boxes.isEmpty && nativeBoxes.isEmpty { return shot }
-    return renderer.image { context in
-      shot.draw(in: bounds)
-      // Native views first: a `NabrilaMask` inside one still covers it entirely.
-      if let mark = nativeMark {
-        paintNativeViews(nativeBoxes, mark: mark, scale: format.scale, in: context.cgContext)
-      }
-      for box in boxes {
-        color(placeholderColor(meanLuma: meanLuma(of: shot, in: box, scale: format.scale))).setFill()
-        context.fill(box)
-      }
-    }
+    return PendingShot(shot: shot, bounds: bounds, format: format, boxes: boxes, nativeBoxes: nativeBoxes, mark: mark)
   }
 
   private static func keyWindow() -> UIWindow? {
@@ -95,59 +87,88 @@ enum ScreenCapture {
     return nil
   }
 
-  /// Every visible view named `maskName`, every text field, and with `options` every text and image.
-  private static func masks(in root: UIView, options: MaskOptions) -> [UIView] {
-    var found: [UIView] = []
-    func visit(_ view: UIView) {
-      if view.isHidden || view.alpha < 0.01 { return }
-      if isMask(view, options) { found.append(view) }
-      view.subviews.forEach(visit)
-    }
-    visit(root)
-    return found
+  /// One walk of the visible views: every one named `maskName`, every text field, and with `options`
+  /// every text and image (`masks`); and, when `wantNative`, every web view, map and video player.
+  private static func scan(_ root: UIView, options: MaskOptions, wantNative: Bool) -> (masks: [UIView], natives: [UIView]) {
+    var masks: [UIView] = []
+    var natives: [UIView] = []
+    visit(root, options, wantNative, &masks, &natives)
+    return (masks, natives)
   }
 
-  /// Every visible web view, map and video player.
-  private static func nativeViews(in root: UIView) -> [UIView] {
-    var found: [UIView] = []
-    func visit(_ view: UIView) {
-      if view.isHidden || view.alpha < 0.01 { return }
-      if isNativeView(view) { found.append(view) }
-      view.subviews.forEach(visit)
-    }
-    visit(root)
-    return found
+  private static func visit(
+    _ view: UIView, _ options: MaskOptions, _ wantNative: Bool, _ masks: inout [UIView], _ natives: inout [UIView]
+  ) {
+    if view.isHidden || view.alpha < 0.01 { return }
+    if isMask(view, options) { masks.append(view) }
+    if wantNative && isNativeView(view) { natives.append(view) }
+    for child in view.subviews { visit(child, options, wantNative, &masks, &natives) }
   }
+
+  /// React Native keeps `nativeID` as `nativeID` (Paper) or `nativeId` (Fabric).
+  private static let nativeIdKeys: [(key: String, selector: Selector)] = [
+    ("nativeID", Selector(("nativeID"))), ("nativeId", Selector(("nativeId"))),
+  ]
 
   private static func isMask(_ view: UIView, _ options: MaskOptions) -> Bool {
     if view is UITextField || view is UITextView { return true }
-    let kind = String(describing: type(of: view))
-    if options.text && (view is UILabel || kind.contains("Paragraph") || kind.contains("RCTText")) { return true }
-    if options.images && (view is UIImageView || kind.contains("ImageComponentView")) { return true }
+    // The class name is only built when a wider option needs it.
+    if options.text || options.images {
+      let kind = String(describing: type(of: view))
+      if options.text && (view is UILabel || kind.contains("Paragraph") || kind.contains("RCTText")) { return true }
+      if options.images && (view is UIImageView || kind.contains("ImageComponentView")) { return true }
+    }
     if view.accessibilityLabel == maskName || view.accessibilityIdentifier == maskName { return true }
-    // React Native keeps `nativeID` as `nativeID` (Paper) or `nativeId` (Fabric).
-    for key in ["nativeID", "nativeId"] where view.responds(to: Selector(key)) {
-      if (view.value(forKey: key) as? String) == maskName { return true }
+    for id in nativeIdKeys where view.responds(to: id.selector) {
+      if (view.value(forKey: id.key) as? String) == maskName { return true }
     }
     return false
   }
+}
 
-  private static func color(_ argb: UInt32) -> UIColor {
-    UIColor(
-      red: CGFloat((argb >> 16) & 0xff) / 255, green: CGFloat((argb >> 8) & 0xff) / 255,
-      blue: CGFloat(argb & 0xff) / 255, alpha: CGFloat((argb >> 24) & 0xff) / 255)
+/// The window already drawn, with the boxes still to hide. It holds no view, only the bitmap and
+/// numbers, so `finish` is safe on any queue and never touches what is on screen.
+struct PendingShot: @unchecked Sendable {
+  let shot: UIImage
+  let bounds: CGRect
+  /// Never changed after `snapshot` built it.
+  let format: UIGraphicsImageRendererFormat
+  let boxes: [CGRect]
+  let nativeBoxes: [CGRect]
+  let mark: NativeViewMark?
+
+  /// The picture with the masks painted over; the bare picture when there is nothing to hide.
+  func finish() -> UIImage {
+    if boxes.isEmpty && nativeBoxes.isEmpty { return shot }
+    let scale = format.scale
+    return UIGraphicsImageRenderer(bounds: bounds, format: format).image { context in
+      shot.draw(in: bounds)
+      // Native views first: a `NabrilaMask` inside one still covers it entirely.
+      if let mark {
+        paintNativeViews(nativeBoxes, mark: mark, scale: scale, in: context.cgContext)
+      }
+      for box in boxes {
+        argbColor(placeholderColor(meanLuma: meanLuma(in: box, scale: scale))).setFill()
+        // Snap outward to whole pixels at format.scale so fractional DPI never leaves an unmasked edge.
+        let minX = floor(box.minX * scale) / scale
+        let minY = floor(box.minY * scale) / scale
+        let maxX = ceil(box.maxX * scale) / scale
+        let maxY = ceil(box.maxY * scale) / scale
+        context.fill(CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY))
+      }
+    }
   }
 
   /// Mean brightness of the part of the picture under `box`, on a coarse 8x8 grid.
-  private static func meanLuma(of image: UIImage, in box: CGRect, scale: CGFloat) -> Double {
+  private func meanLuma(in box: CGRect, scale: CGFloat) -> Double {
     let pixels = CGRect(x: box.minX * scale, y: box.minY * scale, width: box.width * scale, height: box.height * scale).integral
-    guard let cg = image.cgImage?.cropping(to: pixels) else { return 255 }
+    guard let cg = shot.cgImage?.cropping(to: pixels) else { return 255 }
     var rgba = [UInt8](repeating: 0, count: 8 * 8 * 4)
     let drawn = rgba.withUnsafeMutableBytes { raw -> Bool in
       guard
         let context = CGContext(
           data: raw.baseAddress, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
-          space: CGColorSpaceCreateDeviceRGB(),
+          space: lumaColorSpace,
           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
       else { return false }
       context.interpolationQuality = .low
@@ -162,3 +183,6 @@ enum ScreenCapture {
     return sum / 64
   }
 }
+
+/// One color space for every luma sample: creating it per box is a needless allocation.
+private let lumaColorSpace = CGColorSpaceCreateDeviceRGB()

@@ -7,7 +7,7 @@ import {
   sendReport,
   type Captured,
 } from '../report.ts';
-import type { NabrilaRuntime } from '../runtime.ts';
+import { NabrilaRuntime } from '../runtime.ts';
 import type { OpenResult } from '../types.ts';
 import { flowHost } from './host.ts';
 import { summarize } from './summary.ts';
@@ -27,15 +27,31 @@ export async function openFlow(runtime: NabrilaRuntime): Promise<OpenResult> {
   try {
     flowHost.setCapturing(true);
     await new Promise<void>((resolve) => setTimeout(() => resolve(), BUTTON_LEAVES_MS));
+    if (!flowHost.isMounted() || NabrilaRuntime.current !== runtime) {
+      flowHost.close();
+      return { kind: 'cancelled' };
+    }
     // The report is about what happened up to now: freeze it, and stop recording what the person
     // does inside the flow (the taps on Next or Send, the logs the flow makes).
     const snapshot = freezeEvents(runtime);
     runtime.paused = true;
     captured = await captureForReport(runtime);
+    if (!flowHost.isMounted() || NabrilaRuntime.current !== runtime) {
+      releaseCaptured(runtime, captured);
+      runtime.paused = false;
+      flowHost.close();
+      return { kind: 'cancelled' };
+    }
     const { png, replay } = captured;
     const imageUri = png
       ? await runtime.deps.flow?.attachmentUri?.(png.ref).catch(() => null)
       : null;
+    if (!flowHost.isMounted() || NabrilaRuntime.current !== runtime) {
+      releaseCaptured(runtime, captured);
+      runtime.paused = false;
+      flowHost.close();
+      return { kind: 'cancelled' };
+    }
     const seconds = replay ? replaySeconds(replay.meta) : null;
     const summary = summarize(snapshot.events, seconds, snapshot.context.keys());
     return await new Promise<OpenResult>((resolve) => {

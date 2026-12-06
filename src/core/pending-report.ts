@@ -107,7 +107,8 @@ export class PendingReport {
     this.attempts++;
     if (options.waitsForPlan) {
       this.waitsForPlan = true;
-      const wait = Math.min(options.retryAfter ?? MAX_PLAN_WAIT_MS, MAX_PLAN_WAIT_MS);
+      const rawWait = options.retryAfter ?? MAX_PLAN_WAIT_MS;
+      const wait = Math.min(Math.max(0, rawWait), MAX_PLAN_WAIT_MS);
       this.nextAt = this.outbox.clock() + wait + Math.round(PLAN_SPREAD_MS * this.outbox.random());
       return this.save();
     }
@@ -159,22 +160,40 @@ export class PendingReport {
     await this.outbox.files.remove(envelopeFile(this.name));
   }
 
-  /** Saves `shown` and `keyPending`, and deletes the entry once settled. */
+  /** Saves `shown` and `keyPending`, merging with the latest on-disk state, and deletes once settled. */
   async update(changes: { shown?: boolean; keyPending?: boolean }): Promise<void> {
-    if (changes.shown !== undefined) this.shown = changes.shown;
-    if (changes.keyPending !== undefined) this.keyPending = changes.keyPending;
-    if (!this.keyPending) this.keyToken = null;
-    if (this.settled) return this.remove();
-    await this.save();
+    return this.outbox.serial(async () => {
+      const text = await this.outbox.files.readText(stateFile(this.name));
+      if (text === null) return;
+      const latest = await PendingReport.parse(this.outbox, this.name, text);
+      if (latest !== null) {
+        this.sentId = latest.sentId;
+        this.expiresAt = latest.expiresAt;
+        this.shown = latest.shown;
+        this.keyPending = latest.keyPending;
+        this.keyToken = latest.keyToken;
+        this.attempts = latest.attempts;
+        this.nextAt = latest.nextAt;
+        this.waitsForPlan = latest.waitsForPlan;
+      }
+      if (changes.shown !== undefined) this.shown = changes.shown;
+      if (changes.keyPending !== undefined) this.keyPending = changes.keyPending;
+      if (!this.keyPending) this.keyToken = null;
+      if (this.settled) return this.outbox.removeFiles(this.name);
+      await this.write();
+    });
   }
 
-  /** Deletes the report. */
+  /** Deletes the report, serialized with other outbox operations. */
   remove(): Promise<void> {
-    return this.outbox.removeFiles(this.name);
+    return this.outbox.serial(() => this.outbox.removeFiles(this.name));
   }
 
   private save(): Promise<void> {
-    return this.outbox.serial(() => this.write());
+    return this.outbox.serial(async () => {
+      if (!(await this.outbox.files.exists(stateFile(this.name)))) return;
+      await this.write();
+    });
   }
 
   write(): Promise<void> {
@@ -210,20 +229,30 @@ export class PendingReport {
       const sentId = typeof json.sentId === 'string' ? json.sentId : null;
       // Not sent yet and no envelope: nothing to send.
       if (sentId === null && !(await outbox.files.exists(envelopeFile(name)))) return null;
-      const key = fromBase64url(String(json.key));
+      if (typeof json.key !== 'string') return null;
+      const key = fromBase64url(json.key);
       const createdAt = Date.parse(String(json.createdAt));
       const nextAt = Date.parse(String(json.nextAt));
       if (key === null || Number.isNaN(createdAt) || Number.isNaN(nextAt)) return null;
       if (typeof json.appKey !== 'string' || typeof json.endpoint !== 'string') return null;
       const report = new PendingReport(outbox, name, {
         key,
-        envelopeBytes: typeof json.envelopeBytes === 'number' ? json.envelopeBytes : 0,
+        envelopeBytes:
+          typeof json.envelopeBytes === 'number' &&
+          Number.isFinite(json.envelopeBytes) &&
+          json.envelopeBytes >= 0
+            ? json.envelopeBytes
+            : 0,
         appKey: json.appKey,
         endpoint: json.endpoint,
         createdAt,
         nextAt,
       });
-      report.attempts = typeof json.attempts === 'number' ? json.attempts : 0;
+      if (typeof json.attempts === 'number' && json.attempts < 0) return null;
+      report.attempts =
+        typeof json.attempts === 'number' && Number.isFinite(json.attempts) && json.attempts >= 0
+          ? Math.trunc(json.attempts)
+          : 0;
       report.sentId = sentId;
       report.expiresAt = typeof json.expiresAt === 'string' ? json.expiresAt : null;
       report.keyPending = json.keyPending === true;

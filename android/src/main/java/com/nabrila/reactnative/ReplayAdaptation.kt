@@ -30,7 +30,7 @@ internal class ReplayAdaptation(
   fun refreshIfDue(force: Boolean = false): Boolean {
     val now = clock()
     synchronized(this) {
-      if (!force && readAt != Long.MIN_VALUE && now - readAt < everyMs) return false
+      if (!force && readAt != Long.MIN_VALUE && now >= readAt && now - readAt < everyMs) return false
       readAt = now
     }
     val fresh = try {

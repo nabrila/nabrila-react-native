@@ -24,9 +24,10 @@ public final class NabrilaNative: NSObject {
   private override init() {
     super.init()
     queue.async { [outbox, attachments] in
-      // Leftovers of a process killed mid-write, and captures nobody can ask for any more.
+      // Leftovers of a process killed mid-write/mid-encode, and captures nobody can ask for any more.
       outbox?.deleteLeftovers()
       attachments.deleteAll()
+      VideoEncoder.deleteLeftovers()
     }
   }
 
@@ -59,21 +60,26 @@ public final class NabrilaNative: NSObject {
     work(done, "io") {
       // The disk is read here, off the main thread; with little left the report goes without video.
       let signals = DeviceSignals.read(directory: FileManager.default.temporaryDirectory)
-      let frames = DispatchQueue.main.sync {
-        MainActor.assumeIsolated { () -> [ReplayFrame] in
+      // Main only reads the view tree and draws the window; the masks and the JPEG of the frame
+      // that marks this moment are made below, off the main thread.
+      let (recorder, pending, videoQuality) = DispatchQueue.main.sync {
+        MainActor.assumeIsolated { () -> (ReplayRecorder?, PendingCapture?, Double) in
           if self.recorder?.videoAllowed(signals) == false {
-            return []
+            return (nil, nil, self.replayVideoQuality)
           }
-          self.recorder?.captureNow()
+          let pending = self.recorder?.captureNow()
           self.recorder?.pause()
-          return self.recorder?.snapshot() ?? []
+          return (self.recorder, pending, self.replayVideoQuality)
         }
       }
+      // `keep` returns once the frame is in the store, so `snapshot()` holds it.
+      if let pending { recorder?.keep(pending) }
+      let frames = recorder?.snapshot() ?? []
       var taken: TakenReplay?
       do {
         taken = try self.taker.take(
-          frames: frames, budgetBytes: Int(budgetBytes), originMs: Int(originMs),
-          videoQuality: self.replayVideoQuality)
+          frames: frames, budgetBytes: Self.safeInt(budgetBytes, fallback: 0),
+          originMs: Self.safeInt(originMs, fallback: 0), videoQuality: videoQuality)
       } catch {
         self.resumeReplay()
         throw error
@@ -85,19 +91,22 @@ public final class NabrilaNative: NSObject {
 
   /// Frames are taken only between `startReplay` and `stopReplay`; both are safe to repeat.
   @objc public func startReplay(_ options: [String: Any]) {
-    func number(_ key: String, _ fallback: Double) -> Double { (options[key] as? NSNumber)?.doubleValue ?? fallback }
+    func number(_ key: String, _ fallback: Double) -> Double {
+      guard let raw = (options[key] as? NSNumber)?.doubleValue, raw.isFinite else { return fallback }
+      return raw
+    }
     var config = ReplayConfig()
     config.frameIntervalMs = max(number("frameIntervalMs", 1000), 100)
-    config.maxFrames = max(Int(number("maxFrames", 120)), 2)
-    config.maxMemoryBytes = max(Int(number("maxMemoryBytes", 4_000_000)), 200_000)
+    config.maxFrames = max(Self.safeInt(number("maxFrames", 120), fallback: 120), 2)
+    config.maxMemoryBytes = max(Self.safeInt(number("maxMemoryBytes", 4_000_000), fallback: 4_000_000), 200_000)
     config.maxSide = max(number("maxSide", 960), 240)
     config.imageQuality = min(max(number("imageQuality", 45), 10), 100)
     config.videoQuality = min(max(number("videoQuality", 0.5), 0.05), 1)
     config.maskAllText = (options["maskAllText"] as? NSNumber)?.boolValue ?? false
     config.maskAllImages = (options["maskAllImages"] as? NSNumber)?.boolValue ?? false
-    replayVideoQuality = config.videoQuality
     DispatchQueue.main.async {
       MainActor.assumeIsolated {
+        self.replayVideoQuality = config.videoQuality
         let recorder = self.recorder ?? ReplayRecorder()
         self.recorder = recorder
         recorder.start(config)
@@ -110,9 +119,9 @@ public final class NabrilaNative: NSObject {
     _ veil: Double, edge: Double, label: Double, labelBackground: Double, text: String
   ) {
     let mark = NativeViewMark(
-      veil: UInt32(truncatingIfNeeded: Int64(veil)), edge: UInt32(truncatingIfNeeded: Int64(edge)),
-      label: UInt32(truncatingIfNeeded: Int64(label)),
-      labelBackground: UInt32(truncatingIfNeeded: Int64(labelBackground)), text: text)
+      veil: Self.safeUInt32(veil), edge: Self.safeUInt32(edge),
+      label: Self.safeUInt32(label),
+      labelBackground: Self.safeUInt32(labelBackground), text: text)
     DispatchQueue.main.async { MainActor.assumeIsolated { ScreenCapture.nativeMark = mark } }
   }
 
@@ -122,8 +131,8 @@ public final class NabrilaNative: NSObject {
 
   @objc public func releaseAttachment(_ ref: String, done: @escaping NabrilaDone) {
     work(done, "io") {
+      defer { if ref.hasPrefix(ReplayTaker.refPrefix) { self.resumeReplay() } }
       try self.attachments.release(ref)
-      if ref.hasPrefix(ReplayTaker.refPrefix) { self.resumeReplay() }
       return nil
     }
   }
@@ -184,7 +193,12 @@ public final class NabrilaNative: NSObject {
   }
 
   @objc public func outboxFileExists(_ file: String, done: @escaping NabrilaDone) {
-    work(done, "io") { try self.outboxURL(file).map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
+    work(done, "io") {
+      try self.outboxURL(file).map { url in
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue
+      } ?? false
+    }
   }
 
   @objc public func removeOutboxFile(_ file: String, done: @escaping NabrilaDone) {
@@ -246,7 +260,9 @@ public final class NabrilaNative: NSObject {
 
   @objc public func endBackground(_ task: Double, done: @escaping NabrilaDone) {
     DispatchQueue.main.async {
-      if task >= 0 { UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: Int(task))) }
+      if task.isFinite && task >= 0, let raw = Int(exactly: task.rounded(.towardZero)) {
+        UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: raw))
+      }
       done(nil, nil, nil)
     }
   }
@@ -291,7 +307,9 @@ public final class NabrilaNative: NSObject {
 
   /// The outbox file a plain name points to (the outbox rejects anything but a plain name).
   private func outboxURL(_ name: String) throws -> URL? {
-    if name.isEmpty || name.contains("/") || name.contains("\\") || name == "." || name == ".." {
+    if name.isEmpty || name.contains("/") || name.contains("\\") || name.contains("\0")
+      || name == "." || name == ".."
+    {
       throw NativeFailure(code: "io", message: "not a plain file name: \(name)")
     }
     return outbox?.directory.appendingPathComponent(name)
@@ -319,6 +337,23 @@ public final class NabrilaNative: NSObject {
   private func fail(_ done: NabrilaDone, _ error: Error, _ fallback: String) {
     let failure = NativeFailure.of(error, fallback: fallback)
     done(nil, failure.code, failure.message)
+  }
+
+  /// Converts a JS `Double` into `Int` without trapping on `NaN`, `Infinity`, or out-of-range values.
+  private static func safeInt(_ value: Double, fallback: Int) -> Int {
+    guard value.isFinite else { return fallback }
+    let truncated = value.rounded(.towardZero)
+    if truncated >= Double(Int.max) { return Int.max }
+    if truncated <= Double(Int.min) { return Int.min }
+    return Int(truncated)
+  }
+
+  /// Converts an `0xAARRGGBB` JS `Double` into `UInt32` without trapping on non-finite values.
+  private static func safeUInt32(_ value: Double) -> UInt32 {
+    guard value.isFinite else { return 0 }
+    let truncated = value.rounded(.towardZero)
+    guard truncated >= Double(Int64.min) && truncated < Double(Int64.max) else { return 0 }
+    return UInt32(truncatingIfNeeded: Int64(truncated))
   }
 }
 

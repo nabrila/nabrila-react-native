@@ -20,28 +20,68 @@ export type ParsedUrl = {
 
 const DEFAULT_PORTS: Record<string, number> = { http: 80, https: 443 };
 const ABSOLUTE = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#.*)?$/s;
-const PCHAR = /[A-Za-z0-9\-._~!$&'()*+,;=:@/]/;
+const isPcharOrQ = (c: number): boolean =>
+  (c >= 0x41 && c <= 0x5a) || // A-Z
+  (c >= 0x61 && c <= 0x7a) || // a-z
+  (c >= 0x30 && c <= 0x39) || // 0-9
+  c === 0x2d || // -
+  c === 0x2e || // .
+  c === 0x5f || // _
+  c === 0x7e || // ~
+  c === 0x21 || // !
+  c === 0x24 || // $
+  c === 0x26 || // &
+  c === 0x27 || // '
+  c === 0x28 || // (
+  c === 0x29 || // )
+  c === 0x2a || // *
+  c === 0x2b || // +
+  c === 0x2c || // ,
+  c === 0x3b || // ;
+  c === 0x3d || // =
+  c === 0x3a || // :
+  c === 0x40 || // @
+  c === 0x2f || // /
+  c === 0x3f; // ?
+
+const isHex = (c: number): boolean =>
+  (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66);
 
 /** Percent-encodes what a path or query may not hold and upper-cases existing escapes. */
 function normalizeEscapes(value: string): string {
+  const n = value.length;
   let out = '';
-  for (let i = 0; i < value.length; i++) {
-    const char = value.charAt(i);
-    if (char === '%' && /^%[0-9A-Fa-f]{2}/.test(value.slice(i, i + 3))) {
-      out += value.slice(i, i + 3).toUpperCase();
-      i += 2;
-    } else if (PCHAR.test(char) || char === '?' || char === '%') {
-      out += char === '%' ? '%25' : char;
-    } else {
+  let cleanStart = 0;
+  for (let i = 0; i < n; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 0x25 /* % */) {
+      if (i + 2 < n && isHex(value.charCodeAt(i + 1)) && isHex(value.charCodeAt(i + 2))) {
+        const c1 = value.charCodeAt(i + 1);
+        const c2 = value.charCodeAt(i + 2);
+        if ((c1 >= 0x61 && c1 <= 0x66) || (c2 >= 0x61 && c2 <= 0x66)) {
+          out += value.slice(cleanStart, i) + value.slice(i, i + 3).toUpperCase();
+          cleanStart = i + 3;
+        }
+        i += 2;
+      } else {
+        out += value.slice(cleanStart, i) + '%25';
+        cleanStart = i + 1;
+      }
+    } else if (!isPcharOrQ(code)) {
       const point = value.codePointAt(i) ?? 0;
       const text = String.fromCodePoint(point);
-      if (point > 0xffff) i++;
-      out += [...utf8(text)]
-        .map((b) => `%${b.toString(16).toUpperCase().padStart(2, '0')}`)
-        .join('');
+      const step = point > 0xffff ? 2 : 1;
+      let encoded = '';
+      for (const b of utf8(text)) {
+        encoded += `%${b.toString(16).toUpperCase().padStart(2, '0')}`;
+      }
+      out += value.slice(cleanStart, i) + encoded;
+      if (step === 2) i++;
+      cleanStart = i + 1;
     }
   }
-  return out;
+  if (cleanStart === 0) return value;
+  return out + value.slice(cleanStart);
 }
 
 function removeDotSegments(path: string): string {

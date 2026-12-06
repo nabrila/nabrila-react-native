@@ -31,7 +31,7 @@ struct ReplayBuffer {
     if same && !keep { return false }
     frames.append(frame)
     bytes += frame.bytes.count
-    while frames.count > maxFrames || bytes > maxBytes {
+    while !frames.isEmpty && (frames.count > maxFrames || bytes > maxBytes) {
       bytes -= frames.removeFirst().bytes.count
     }
     return true
@@ -71,7 +71,9 @@ enum ReplayPacker {
   static let aspectTolerance = 0.02
 
   private static func sameShape(_ f: ReplayFrame, _ last: ReplayFrame) -> Bool {
-    if f.format != "jpeg" { return false }
+    if f.format != "jpeg" || f.width <= 0 || f.height <= 0 || last.width <= 0 || last.height <= 0 {
+      return false
+    }
     if (f.width > f.height) != (last.width > last.height) { return false }
     let ratio = Double(last.width) / Double(last.height)
     return abs(Double(f.width) / Double(f.height) - ratio) <= aspectTolerance * ratio
@@ -80,7 +82,9 @@ enum ReplayPacker {
   /// The newest frames that are JPEGs shaped like the last one: a rotation or a new aspect ratio
   /// starts over, but a smaller scale (the governor's steps) does not.
   static func sameShapeRun(_ frames: [ReplayFrame]) -> [ReplayFrame] {
-    guard let last = frames.last, last.format == "jpeg" else { return [] }
+    guard let last = frames.last, last.format == "jpeg", last.width > 0, last.height > 0 else {
+      return []
+    }
     var start = frames.count - 1
     while start > 0 && sameShape(frames[start - 1], last) { start -= 1 }
     return Array(frames[start...])
@@ -90,12 +94,15 @@ enum ReplayPacker {
   /// video, and a smaller frame is enlarged when encoded.
   static func videoSize(_ run: [ReplayFrame]) -> (width: Int, height: Int)? {
     guard let first = run.first else { return nil }
-    let biggest = run.reduce(first) { $1.width * $1.height > $0.width * $0.height ? $1 : $0 }
+    let biggest = run.reduce(first) {
+      Double($1.width) * Double($1.height) > Double($0.width) * Double($0.height) ? $1 : $0
+    }
     return (biggest.width, biggest.height)
   }
 
   /// The newest `frames` whose bytes fit in `budget`, oldest first.
   static func framesWithin(_ frames: [ReplayFrame], budget: Int) -> [ReplayFrame] {
+    guard budget > 0 else { return [] }
     var kept: [ReplayFrame] = []
     var used = 0
     for frame in frames.reversed() {
@@ -112,7 +119,7 @@ enum ReplayPacker {
     frames: [ReplayFrame], originMs: Int, budget: Int,
     encode: (_ jpegs: [Data], _ times: [Int], _ width: Int, _ height: Int) throws -> Data?
   ) -> PackedReplay? {
-    if frames.isEmpty { return nil }
+    if frames.isEmpty || budget <= 0 { return nil }
     var run = sameShapeRun(frames)
     var video = makeVideo(run, encode)
     // Too long for the budget: keep halving to the newest frames.
@@ -128,20 +135,38 @@ enum ReplayPacker {
     // Some encoders ignore the quality asked for; a video heavier than its own frames is not worth it.
     if let current = video, current.bytes.count > run.reduce(0, { $0 + $1.bytes.count }) { video = nil }
     if let video {
-      let points = run.indices.map { #"{"tMs":\#(run[$0].atMs - originMs),"vMs":\#(video.times[$0])}"# }
+      let points = run.indices.map {
+        #"{"tMs":\#(max(0, run[$0].atMs - originMs)),"vMs":\#(video.times[$0])}"#
+      }
       let meta =
         #"{"format":"mp4","bytes":\#(video.bytes.count),"width":\#(video.width),"height":\#(video.height),"frames":[\#(points.joined(separator: ","))]}"#
       return PackedReplay(blob: video.bytes, metaJson: meta, isVideo: true)
     }
     let kept = framesWithin(frames, budget: budget)
     if kept.isEmpty { return nil }
-    let blob = kept.reduce(into: Data()) { $0.append($1.bytes) }
+    let totalBytes = kept.reduce(0) { $0 + $1.bytes.count }
+    var blob = Data(capacity: totalBytes)
+    for frame in kept { blob.append(frame.bytes) }
     let points = kept.map {
-      #"{"tMs":\#($0.atMs - originMs),"bytes":\#($0.bytes.count),"format":"\#($0.format)","width":\#($0.width),"height":\#($0.height)}"#
+      #"{"tMs":\#(max(0, $0.atMs - originMs)),"bytes":\#($0.bytes.count),"format":\#(jsonString($0.format)),"width":\#($0.width),"height":\#($0.height)}"#
     }
     return PackedReplay(
       blob: blob, metaJson: #"{"format":"images","frames":[\#(points.joined(separator: ","))]}"#,
       isVideo: false)
+  }
+
+  private static func jsonString(_ value: String) -> String {
+    var out = "\""
+    for scalar in value.unicodeScalars {
+      switch scalar.value {
+      case 0x22: out += "\\\""
+      case 0x5c: out += "\\\\"
+      case 0x00..<0x20: out += String(format: "\\u%04x", scalar.value)
+      default: out.unicodeScalars.append(scalar)
+      }
+    }
+    out += "\""
+    return out
   }
 
   private struct Video {
@@ -156,7 +181,9 @@ enum ReplayPacker {
   ) -> Video? {
     guard run.count >= 2, let size = videoSize(run) else { return nil }
     let times = videoTimes(run)
-    guard let bytes = (try? encode(run.map(\.bytes), times, size.width, size.height)) ?? nil else {
+    guard let bytes = (try? encode(run.map(\.bytes), times, size.width, size.height)) ?? nil,
+      !bytes.isEmpty
+    else {
       return nil
     }
     return Video(bytes: bytes, times: times, width: size.width, height: size.height)

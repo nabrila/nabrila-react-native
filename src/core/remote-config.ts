@@ -36,13 +36,32 @@ type Kept = {
   fetchedAt?: string;
 };
 
-/** Whether `model` (`"manufacturer model"`, lowercase) matches `pattern`, a lowercase glob where `*` is anything. */
+/**
+ * Whether `model` (`"manufacturer model"`, lowercase) matches `pattern`, a lowercase glob where `*`
+ * is anything. Linear-space two-pointer matcher (immune to regex backtracking on repeated `*`).
+ */
 export function matchesDevice(pattern: string, model: string): boolean {
-  const parts = pattern
-    .toLowerCase()
-    .split('*')
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  return new RegExp(`^${parts.join('.*')}$`).test(model);
+  const p = pattern.toLowerCase();
+  let pi = 0;
+  let mi = 0;
+  let star = -1;
+  let match = 0;
+  while (mi < model.length) {
+    if (pi < p.length && p.charCodeAt(pi) === model.charCodeAt(mi)) {
+      pi++;
+      mi++;
+    } else if (pi < p.length && p.charCodeAt(pi) === 42 /* '*' */) {
+      star = pi++;
+      match = mi;
+    } else if (star !== -1) {
+      pi = star + 1;
+      mi = ++match;
+    } else {
+      return false;
+    }
+  }
+  while (pi < p.length && p.charCodeAt(pi) === 42 /* '*' */) pi++;
+  return pi === p.length;
 }
 
 export class RemoteConfig {
@@ -75,12 +94,12 @@ export class RemoteConfig {
   async apply(disableReplay: () => void, enableReplay?: () => void): Promise<void> {
     const { upload, storage, clock } = this.options;
     try {
-      const model = (await this.options.device.model())?.toLowerCase().trim();
-      if (!model) return;
+      const model = (await this.options.device.model())?.toLowerCase().trim() ?? '';
       const kept = await this.read();
       // The saved block applies at once, but the daily refresh still runs so a model that is no
-      // longer blocked can get its replay back.
-      const wasBlocked = this.blocked(kept, model);
+      // longer blocked can get its replay back. Without a model nothing is blocked, yet the SDK's
+      // own switches still refresh.
+      const wasBlocked = model !== '' && this.blocked(kept, model);
       if (wasBlocked) disableReplay();
       const now = clock();
       const fetchedAt = Date.parse(kept?.fetchedAt ?? '');
@@ -98,7 +117,8 @@ export class RemoteConfig {
         FILE,
         JSON.stringify({ ...fresh, fetchedAt: new Date(now).toISOString() })
       );
-      if (this.blocked(fresh, model)) {
+      const nowBlocked = model !== '' && this.blocked(fresh, model);
+      if (nowBlocked) {
         if (!wasBlocked) disableReplay();
       } else if (wasBlocked) {
         enableReplay?.();
@@ -131,7 +151,7 @@ export class RemoteConfig {
         ? blocked.filter((p): p is string => typeof p === 'string')
         : [],
       refreshAfterSeconds:
-        typeof refreshAfterSeconds === 'number'
+        typeof refreshAfterSeconds === 'number' && Number.isFinite(refreshAfterSeconds)
           ? Math.trunc(Math.min(Math.max(refreshAfterSeconds, 300), 7 * 86_400))
           : DEFAULT_REFRESH_S,
     };
@@ -142,15 +162,17 @@ export class RemoteConfig {
       const text = await this.options.storage.read(FILE);
       if (text === null) return null;
       const json = JSON.parse(text) as Partial<Kept> | null;
-      if (typeof json !== 'object' || json === null) return null;
+      if (typeof json !== 'object' || json === null || typeof json.appKey !== 'string') return null;
       return {
-        appKey: String(json.appKey),
+        appKey: json.appKey,
         sdk: parseSdk(json.sdk),
         blockedDevices: Array.isArray(json.blockedDevices)
           ? json.blockedDevices.filter((p) => typeof p === 'string')
           : [],
         refreshAfterSeconds:
-          typeof json.refreshAfterSeconds === 'number' ? json.refreshAfterSeconds : 0,
+          typeof json.refreshAfterSeconds === 'number' && Number.isFinite(json.refreshAfterSeconds)
+            ? Math.trunc(Math.min(Math.max(json.refreshAfterSeconds, 0), 7 * 86_400))
+            : 0,
         fetchedAt: typeof json.fetchedAt === 'string' ? json.fetchedAt : undefined,
       };
     } catch {

@@ -59,6 +59,8 @@ export class ReportDelivery {
   private readonly unseen = new Map<string, PendingReport>();
   /** Reports the open capture flow handles itself; the background drain leaves them alone. */
   private readonly claimed = new Set<string>();
+  /** Claimed reports invalidated by `discardAll`: deleted on release instead of drained. */
+  private readonly discardedClaimed = new Set<string>();
   private readonly holds: PlanHolds;
   private running: Promise<void> | null = null;
   private drainAgain = false;
@@ -97,6 +99,7 @@ export class ReportDelivery {
     this.epoch++;
     this.setDelivered([]);
     this.unseen.clear();
+    for (const name of this.claimed) this.discardedClaimed.add(name);
     for (const pending of await this.options.outbox.pending()) {
       if (!this.claimed.has(pending.name)) await quietly(() => pending.remove());
     }
@@ -107,12 +110,14 @@ export class ReportDelivery {
    * Throws when the disk refuses or the envelope is too large; nothing stays on the phone then.
    */
   async keep(seal: (name: string) => Promise<SealResult>): Promise<PendingReport> {
+    const epoch = this.epoch;
     const pending = await this.options.outbox.add({
       appKey: this.config.appKey,
       endpoint: this.config.endpoint,
       seal,
     });
     this.claimed.add(pending.name);
+    if (epoch !== this.epoch) this.discardedClaimed.add(pending.name);
     return pending;
   }
 
@@ -125,6 +130,10 @@ export class ReportDelivery {
   }
 
   private async deliverNow(pending: PendingReport): Promise<DeliveryOutcome> {
+    if (this.discardedClaimed.delete(pending.name)) {
+      await quietly(() => pending.remove());
+      return { kind: 'failed', failure: 'network', saved: false };
+    }
     const epoch = this.epoch;
     try {
       const result = await sendWithQuickRetries(
@@ -134,6 +143,7 @@ export class ReportDelivery {
         this.options.random
       );
       if (epoch !== this.epoch) {
+        this.discardedClaimed.delete(pending.name);
         await quietly(() => pending.remove());
         return { kind: 'sent', result };
       }
@@ -145,6 +155,7 @@ export class ReportDelivery {
     } catch (error) {
       if (!(error instanceof UploadException)) throw error;
       if (epoch !== this.epoch) {
+        this.discardedClaimed.delete(pending.name);
         await quietly(() => pending.remove());
         return { kind: 'failed', failure: error.failure, saved: false };
       }
@@ -165,7 +176,12 @@ export class ReportDelivery {
 
   /** The capture flow closed: its report, if still waiting, now belongs to the drain. */
   release(pending: PendingReport | null): void {
-    if (pending && this.claimed.delete(pending.name)) void this.drain();
+    if (!pending || !this.claimed.delete(pending.name)) return;
+    if (this.discardedClaimed.delete(pending.name)) {
+      void quietly(() => pending.remove());
+      return;
+    }
+    void this.drain();
   }
 
   /** The tester saw (copied, shared or closed) the link of `result`. */
@@ -194,32 +210,38 @@ export class ReportDelivery {
   }
 
   private drainIfIdle(): void {
-    if (this.running === null) void this.drain();
-  }
-
-  private async drainLoop(): Promise<void> {
-    try {
-      do {
-        this.drainAgain = false;
-        await this.drainOnce();
-      } while (this.drainAgain && !this.closed);
-    } catch (error) {
-      this.config.log?.(`outbox drain failed: ${String(error)}`);
-    } finally {
-      // A listing that fails now must not end as an unhandled rejection in the app.
-      await quietly(() => this.scheduleNext());
+    if (this.running !== null) {
+      this.drainAgain = true;
+    } else {
+      void this.drain();
     }
   }
 
+  private async drainLoop(): Promise<void> {
+    do {
+      this.drainAgain = false;
+      try {
+        await this.drainOnce();
+      } catch (error) {
+        this.config.log?.(`outbox drain failed: ${String(error)}`);
+      }
+      if (this.drainAgain && !this.closed) continue;
+      // A listing that fails now must not end as an unhandled rejection in the app.
+      await quietly(() => this.scheduleNext());
+    } while (this.drainAgain && !this.closed);
+  }
+
   private async drainOnce(): Promise<void> {
+    const epoch = this.epoch;
     const all = await this.options.outbox.pending();
+    if (this.closed || epoch !== this.epoch) return;
     // Reports the plan holds back (still waiting from an earlier round, or refused in this one):
     // the others for the same app would be refused too, so they wait with them.
     const now = this.config.clock();
     const held = all.filter((p) => !p.sent && p.waitsForPlan && !p.dueAt(now));
-    if (held.length > 0) this.holds.planHolds = true;
+    this.holds.markScanned(held.length > 0);
     for (const pending of all) {
-      if (this.closed) return;
+      if (this.closed || epoch !== this.epoch) return;
       if (this.claimed.has(pending.name)) continue;
       const like = pending.sent
         ? undefined
@@ -232,6 +254,7 @@ export class ReportDelivery {
       try {
         if (!(await this.drainOne(pending, held))) return;
       } catch (error) {
+        if (epoch !== this.epoch) return;
         this.config.log?.(`could not send a saved report: ${String(error)}`);
         await quietly(() => pending.failed());
       }
@@ -254,6 +277,7 @@ export class ReportDelivery {
       if (epoch !== this.epoch) return true;
       this.options.onSent?.(result, pending.key, pending.endpoint, pending.appKey);
       await markSent(pending, result, false);
+      if (this.closed || epoch !== this.epoch) return true;
       this.announce(pending);
       if (await this.holds.wake(pending)) this.drainAgain = true;
     } catch (error) {
@@ -303,10 +327,12 @@ export class ReportDelivery {
       this.config.log?.(`the key of ${pending.sentId} stays on the phone.`);
       return pending.update({ keyPending: false });
     }
+    const epoch = this.epoch;
     const outcome = await storeKey(
       { ...this.config, endpoint: pending.endpoint, appKey: pending.appKey },
       { id: pending.sentId ?? '', key: pending.key, keyToken }
     );
+    if (epoch !== this.epoch) return;
     if (outcome === 'failed') return pending.failed();
     if (outcome === 'refused')
       this.config.log?.(`the server refused the key of ${pending.sentId}.`);

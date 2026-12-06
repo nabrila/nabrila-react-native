@@ -14,39 +14,14 @@ const MAX_PARSED_BODY = 200_000;
 const MAX_HEADERS = 50;
 const MAX_HEADER_VALUE = 1000;
 
-/** A name that contains any of these is sensitive. */
-const SENSITIVE_PARTS = [
-  'authorization',
-  'cookie',
-  'token',
-  'password',
-  'passwd',
-  'passcode',
-  'secret',
-  'api_key',
-  'api-key',
-  'apikey',
-  'private_key',
-  'private-key',
-  'privatekey',
-  'access_key',
-  'access-key',
-  'accesskey',
-  'session',
-  'credential',
-  'signature',
-  'jwt',
-  'bearer',
-  'csrf',
-  'xsrf',
-  'x-auth',
-];
+const SENSITIVE_PARTS_RE =
+  /authorization|cookie|token|password|passwd|passcode|secret|api_key|api-key|apikey|private_key|private-key|privatekey|access_key|access-key|accesskey|session|credential|signature|jwt|bearer|csrf|xsrf|x-auth/i;
 
-/**
- * Short names that are sensitive only as a whole word of the name, so `pin_code` is redacted and
- * `shipping` is not: one-time codes, card codes and national IDs.
- */
-const SENSITIVE_WORD = /^(otp|cvv|cvc|cpf|dni|curp|pin|ssn|sig)\d*$/;
+const isLowerOrDigit = (c: number): boolean => (c >= 0x61 && c <= 0x7a) || (c >= 0x30 && c <= 0x39);
+const isUpper = (c: number): boolean => c >= 0x41 && c <= 0x5a;
+const isAlnum = (c: number): boolean => isLowerOrDigit(c) || isUpper(c);
+
+const SENSITIVE_WORD = /^(?:otp|cvv|cvc|cpf|dni|curp|pin|ssn|sig)\d*$/i;
 
 /** Query names that carry a credential only in a URL: the OAuth `code` and the `key` of some APIs. */
 const SENSITIVE_QUERY_NAMES = new Set(['code', 'key']);
@@ -56,13 +31,24 @@ const URL_HEADERS = new Set(['location', 'content-location', 'referer']);
 
 /** True for names like `Authorization`, `access_token`, `x-api-key`, `JSESSIONID` or `cvv`. */
 export function isSensitiveName(name: string): boolean {
-  const lower = name.toLowerCase();
-  if (SENSITIVE_PARTS.some((part) => lower.includes(part))) return true;
-  return name
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .some((word) => SENSITIVE_WORD.test(word));
+  if (SENSITIVE_PARTS_RE.test(name)) return true;
+  const n = name.length;
+  let i = 0;
+  while (i < n) {
+    while (i < n && !isAlnum(name.charCodeAt(i))) i++;
+    if (i >= n) break;
+    const start = i;
+    i++;
+    while (i < n) {
+      const c = name.charCodeAt(i);
+      if (!isAlnum(c)) break;
+      if (isUpper(c) && isLowerOrDigit(name.charCodeAt(i - 1))) break;
+      i++;
+    }
+    const len = i - start;
+    if (len >= 3 && SENSITIVE_WORD.test(name.slice(start, i))) return true;
+  }
+  return false;
 }
 
 const LONG_TOKEN = /^[A-Za-z0-9_-]{24,}$/;
@@ -75,6 +61,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL =
   /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 
+const EMAIL_TEST =
+  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/;
+const AUTH_SCHEME_TEST = /\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]{8,}=*/i;
+
 function decode(value: string): string {
   try {
     return decodeURIComponent(value);
@@ -83,27 +73,35 @@ function decode(value: string): string {
   }
 }
 
+const HAS_DIGIT = /[0-9]/;
+const HAS_LETTER = /[A-Za-z]/;
+
+function looksLikeSecret(text: string): boolean {
+  const token =
+    LONG_TOKEN.test(text) && !UUID.test(text) && HAS_DIGIT.test(text) && HAS_LETTER.test(text);
+  const jwt = text.startsWith('eyJ') && text.includes('.');
+  return token || jwt || EMAIL_TEST.test(text) || AUTH_SCHEME_TEST.test(text);
+}
+
 /**
  * A path segment that is a credential or a person, not a route: a JWT, a long mixed token (reset
  * links, API keys) or an email. `/users/42/orders` and `/orders/<uuid>` stay as they are.
  */
-function redactSegment(segment: string): string {
-  const text = decode(segment);
-  const token =
-    LONG_TOKEN.test(text) && !UUID.test(text) && /[0-9]/.test(text) && /[A-Za-z]/.test(text);
-  const jwt = text.startsWith('eyJ') && text.includes('.');
-  return token || jwt || new RegExp(EMAIL.source).test(text) ? REDACTED : segment;
+export function redactSegment(segment: string): string {
+  return looksLikeSecret(decode(segment)) ? REDACTED : segment;
 }
 
-/** `name=value` with the value redacted when the name is sensitive. */
+/** `name=value` with the value redacted when the name is sensitive or the value carries PII/credentials. */
 function redactPair(pair: string, query: boolean): string {
   const eq = pair.indexOf('=');
-  if (eq < 0) return pair;
+  if (eq < 0) return looksLikeSecret(decode(pair.replace(/\+/g, ' '))) ? REDACTED : pair;
   const raw = pair.slice(0, eq);
   const name = decode(raw.replace(/\+/g, ' '));
   const sensitive =
     isSensitiveName(name) || (query && SENSITIVE_QUERY_NAMES.has(name.toLowerCase()));
-  return sensitive ? `${raw}=${REDACTED}` : pair;
+  if (sensitive) return `${raw}=${REDACTED}`;
+  const value = decode(pair.slice(eq + 1).replace(/\+/g, ' '));
+  return looksLikeSecret(value) ? `${raw}=${REDACTED}` : pair;
 }
 
 /** Drops user info and fragment, and redacts sensitive query values and credential-like segments. */
@@ -121,7 +119,30 @@ export function sanitizeUrl(url: string): string {
 }
 
 function sanitizeUrlText(value: string): string {
-  return parseUrl(value) ? sanitizeUrl(value) : redactText(value);
+  const trimmed = value.trim();
+  if (parseUrl(trimmed)) return sanitizeUrl(trimmed);
+  // Protocol-relative redirects (`Location: //user:pass@host/cb?code=...#tok=...`) must parse authority so userinfo is stripped.
+  if (trimmed.startsWith('//')) {
+    const prefix = 'https:';
+    if (parseUrl(`${prefix}${trimmed}`))
+      return sanitizeUrl(`${prefix}${trimmed}`).slice(prefix.length);
+  }
+  // Relative redirects (`Location: /cb?code=...#access_token=...`) carry the same query/path secrets.
+  if (trimmed.startsWith('/')) {
+    const dummy = 'https://nabrila.invalid';
+    if (parseUrl(`${dummy}${trimmed}`))
+      return sanitizeUrl(`${dummy}${trimmed}`).slice(dummy.length);
+  }
+  return redactText(value);
+}
+
+function setOwn<T>(target: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
 }
 
 /** Sensitive headers become `[REDACTED]`; at most 50 are kept, names in lowercase. */
@@ -129,8 +150,9 @@ export function sanitizeHeaders(
   headers: Record<string, string | readonly string[]>
 ): Record<string, string> {
   const out: Record<string, string> = {};
+  let count = 0;
   for (const [rawName, rawValue] of Object.entries(headers)) {
-    if (Object.keys(out).length >= MAX_HEADERS) break;
+    if (count >= MAX_HEADERS) break;
     const name = rawName.toLowerCase();
     const joined = typeof rawValue === 'string' ? rawValue : rawValue.join(', ');
     const value = isSensitiveName(name)
@@ -138,16 +160,145 @@ export function sanitizeHeaders(
       : URL_HEADERS.has(name)
         ? sanitizeUrlText(joined)
         : redactText(joined);
-    out[name] = clip(value, MAX_HEADER_VALUE);
+    if (!Object.hasOwn(out, name)) count++;
+    setOwn(out, name, clip(value, MAX_HEADER_VALUE));
   }
   return out;
 }
 
 const AUTH_SCHEME = /\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]{8,}=*/gi;
-const JWT = /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*/g;
-/** `name: value`, `name=value` and `"name": "value"`, quoted or not. */
-const PAIR =
-  /(["']?)([A-Za-z0-9_.-]{2,64})\1(\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'[^']*'|\[REDACTED\]|[^\s&,;"'}\]]+)/g;
+const AUTH_HINT = /(?:bearer|basic)\s/i;
+const JWT = /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*)+/g;
+
+const isPairWs = (c: number): boolean => c === 0x20 || (c >= 0x09 && c <= 0x0d) || c === 0xa0;
+
+const isNameChar = (c: number): boolean =>
+  (c >= 0x41 && c <= 0x5a) ||
+  (c >= 0x61 && c <= 0x7a) ||
+  (c >= 0x30 && c <= 0x39) ||
+  c === 0x5f ||
+  c === 0x2e ||
+  c === 0x2d;
+
+const isBareStop = (c: number): boolean =>
+  isPairWs(c) ||
+  c === 0x26 /* & */ ||
+  c === 0x2c /* , */ ||
+  c === 0x3b /* ; */ ||
+  c === 0x7d /* } */ ||
+  c === 0x5d; /* ] */
+
+function scanQuotedEnd(text: string, start: number, quote: number): number {
+  let j = start + 1;
+  while (j < text.length) {
+    const c = text.charCodeAt(j);
+    if (c === 0x5c /* \ */) {
+      j += 2;
+      continue;
+    }
+    if (c === quote) return j;
+    j++;
+  }
+  return -1;
+}
+
+/**
+ * Linear O(N) equivalent of matching `(["']?)([A-Za-z0-9_.-]{2,64})\1(\s*[:=]\s*)<value>`
+ * anchored on `:` and `=`. Returns `text` untouched with zero allocations when nothing changes.
+ */
+function redactPairs(text: string): string {
+  const n = text.length;
+  let cursor = 0;
+  let outStart = 0;
+  let out = '';
+  let nextColon = text.indexOf(':', 0);
+  let nextEq = text.indexOf('=', 0);
+  while (cursor < n) {
+    if (nextColon >= 0 && nextColon < cursor) nextColon = text.indexOf(':', cursor);
+    if (nextEq >= 0 && nextEq < cursor) nextEq = text.indexOf('=', cursor);
+    const sep =
+      nextColon < 0 ? nextEq : nextEq < 0 ? nextColon : nextColon < nextEq ? nextColon : nextEq;
+    if (sep < 0) break;
+
+    let nameEnd = sep;
+    while (nameEnd > cursor && isPairWs(text.charCodeAt(nameEnd - 1))) nameEnd--;
+    if (nameEnd <= cursor) {
+      cursor = sep + 1;
+      continue;
+    }
+
+    let nameStart = nameEnd;
+    let nameEndIdx = nameEnd;
+    const maybeQuote = text.charCodeAt(nameEnd - 1);
+    if (maybeQuote === 0x22 /* " */ || maybeQuote === 0x27 /* ' */) {
+      nameEndIdx = nameEnd - 1;
+      let p = nameEndIdx;
+      while (p > cursor && nameEndIdx - p < 64 && isNameChar(text.charCodeAt(p - 1))) p--;
+      const len = nameEndIdx - p;
+      if (len < 2 || p <= cursor || text.charCodeAt(p - 1) !== maybeQuote) {
+        cursor = sep + 1;
+        continue;
+      }
+      nameStart = p;
+    } else {
+      let p = nameEnd;
+      while (p > cursor && nameEnd - p < 64 && isNameChar(text.charCodeAt(p - 1))) p--;
+      if (nameEnd - p < 2) {
+        cursor = sep + 1;
+        continue;
+      }
+      nameStart = p;
+    }
+
+    let valStart = sep + 1;
+    while (valStart < n && isPairWs(text.charCodeAt(valStart))) valStart++;
+    if (valStart >= n) break;
+
+    const first = text.charCodeAt(valStart);
+    let valEnd = -1;
+    let wrap = '';
+    if (first === 0x22 /* " */ || first === 0x27 /* ' */) {
+      wrap = first === 0x22 ? '"' : "'";
+      const end = scanQuotedEnd(text, valStart, first);
+      if (end >= 0) {
+        valEnd = end + 1;
+      } else {
+        let p = valStart + 1;
+        while (p < n && !isBareStop(text.charCodeAt(p))) p++;
+        if (p > valStart + 1) valEnd = p;
+      }
+    } else if (text.startsWith(REDACTED, valStart)) {
+      valEnd = valStart + REDACTED.length;
+    } else {
+      let p = valStart;
+      while (p < n) {
+        const c = text.charCodeAt(p);
+        if (isBareStop(c) || c === 0x22 || c === 0x27) break;
+        p++;
+      }
+      if (p > valStart) valEnd = p;
+    }
+
+    if (valEnd < 0) {
+      cursor = sep + 1;
+      continue;
+    }
+
+    if (isSensitiveName(text.slice(nameStart, nameEndIdx))) {
+      if (
+        wrap !== '' ||
+        !text.startsWith(REDACTED, valStart) ||
+        valEnd !== valStart + REDACTED.length
+      ) {
+        out += text.slice(outStart, valStart) + wrap + REDACTED + wrap;
+        outStart = valEnd;
+      }
+    }
+    cursor = valEnd;
+  }
+  if (outStart === 0) return text;
+  return out + text.slice(outStart);
+}
 
 /**
  * Redacts what looks like a secret in free text (a log line, a body that is not JSON): `Bearer …`
@@ -156,26 +307,114 @@ const PAIR =
  */
 export function redactText(text: string): string {
   if (text === '') return text;
-  return text
-    .replace(AUTH_SCHEME, (_all, scheme: string) => `${scheme} ${REDACTED}`)
-    .replace(JWT, REDACTED)
-    .replace(PAIR, (all, quote: string, name: string, sep: string, value: string) => {
-      if (!isSensitiveName(name)) return all;
-      const wrap = value.startsWith('"') ? '"' : value.startsWith("'") ? "'" : '';
-      return `${quote}${name}${quote}${sep}${wrap}${REDACTED}${wrap}`;
-    })
-    .replace(EMAIL, REDACTED);
+  let out = text;
+  if (out.length >= 14 && AUTH_HINT.test(out)) {
+    out = out.replace(AUTH_SCHEME, (_all, scheme: string) => `${scheme} ${REDACTED}`);
+  }
+  if (out.includes('eyJ')) out = out.replace(JWT, REDACTED);
+  if (out.includes(':') || out.includes('=')) out = redactPairs(out);
+  if (out.includes('@')) out = out.replace(EMAIL, REDACTED);
+  return out;
+}
+
+const isJsonWs = (c: number): boolean => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
+
+function scanJsonStringEnd(text: string, quoteStart: number): number {
+  let j = quoteStart + 1;
+  while (j < text.length) {
+    const c = text.charCodeAt(j);
+    if (c === 0x5c /* \ */) {
+      j += 2;
+      continue;
+    }
+    if (c === 0x22 /* " */) return j;
+    j++;
+  }
+  return -1;
+}
+
+function scanBrokenJsonValueEnd(text: string, start: number): number {
+  const n = text.length;
+  const first = text.charCodeAt(start);
+  if (first === 0x22 /* " */) {
+    const end = scanJsonStringEnd(text, start);
+    return end < 0 ? n : end + 1;
+  }
+  if (first === 0x7b /* { */ || first === 0x5b /* [ */) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let q = start; q < n; q++) {
+      const c = text.charCodeAt(q);
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (c === 0x5c /* \ */) {
+          escaped = true;
+        } else if (c === 0x22 /* " */) {
+          inString = false;
+        }
+      } else if (c === 0x22 /* " */) {
+        inString = true;
+      } else if (c === 0x7b /* { */ || c === 0x5b /* [ */) {
+        depth++;
+      } else if (c === 0x7d /* } */ || c === 0x5d /* ] */) {
+        depth--;
+        if (depth === 0) return q + 1;
+      }
+    }
+    return n;
+  }
+  let q = start;
+  while (q < n) {
+    const c = text.charCodeAt(q);
+    if (isJsonWs(c) || c === 0x2c /* , */ || c === 0x7d /* } */ || c === 0x5d /* ] */) break;
+    q++;
+  }
+  return q;
 }
 
 /**
  * `"name": value` pairs of broken JSON with a sensitive name: the value is a string (cut or not),
- * or a bare number, boolean, null, object or array start up to the next separator.
+ * a nested object/array (closed or cut), or a bare scalar up to the next separator. Single-pass
+ * linear scan (immune to ReDoS).
  */
 function redactJsonPairs(text: string): string {
-  const pair = /"((?:[^"\\]|\\.)*)"(\s*:\s*)("(?:[^"\\]|\\.)*"?|[^\s,}\]]+)/g;
-  return text.replace(pair, (all, name: string, sep: string) =>
-    isSensitiveName(name) ? `"${name}"${sep}"${REDACTED}"` : all
-  );
+  const n = text.length;
+  let out = '';
+  let i = 0;
+  while (i < n) {
+    const quote = text.indexOf('"', i);
+    if (quote < 0) {
+      out += text.slice(i);
+      break;
+    }
+    out += text.slice(i, quote);
+    const strEnd = scanJsonStringEnd(text, quote);
+    if (strEnd < 0) {
+      out += text.slice(quote);
+      break;
+    }
+    const afterKey = strEnd + 1;
+    let p = afterKey;
+    while (p < n && isJsonWs(text.charCodeAt(p))) p++;
+    if (p < n && text.charCodeAt(p) === 0x3a /* : */) {
+      p++;
+      while (p < n && isJsonWs(text.charCodeAt(p))) p++;
+      const rawName = text.slice(quote + 1, strEnd);
+      if (p < n && isSensitiveName(rawName)) {
+        const valEnd = scanBrokenJsonValueEnd(text, p);
+        if (valEnd > p) {
+          out += `${text.slice(quote, p)}"${REDACTED}"`;
+          i = valEnd;
+          continue;
+        }
+      }
+    }
+    out += text.slice(quote, afterKey);
+    i = afterKey;
+  }
+  return out;
 }
 
 const looksLikeForm = (text: string): boolean => text.includes('=') && !/\s/.test(text);
@@ -186,7 +425,7 @@ function redactJson(value: unknown): unknown {
   if (typeof value === 'object' && value !== null) {
     const out: Record<string, unknown> = {};
     for (const [key, child] of Object.entries(value)) {
-      out[key] = isSensitiveName(key) ? REDACTED : redactJson(child);
+      setOwn(out, key, isSensitiveName(key) ? REDACTED : redactJson(child));
     }
     return out;
   }

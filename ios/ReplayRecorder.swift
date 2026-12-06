@@ -41,7 +41,9 @@ final class ReplayRecorder {
     config = options
     store.reset(ReplayBuffer(maxFrames: options.maxFrames, maxBytes: options.maxMemoryBytes))
     paused = false
-    governor = ReplayGovernor(baseIntervalMs: Int(max(options.frameIntervalMs, 100)))
+    // A smaller picture costs `drawHierarchy` the same (it converts the whole screen at its own
+    // scale), so a slow phone gets fewer frames, not smaller ones.
+    governor = ReplayGovernor(baseIntervalMs: Int(max(options.frameIntervalMs, 100)), sizeLowersCost: false)
     signals.set(Signals())
     signalsAt = .distantPast
     schedule(intervalMs: Int(max(options.frameIntervalMs, 100)))
@@ -72,16 +74,32 @@ final class ReplayRecorder {
     store.reset(nil)
   }
 
-  /// Takes one frame right now and keeps it even when it repeats the last one: the moment the
-  /// report was opened. Without it an app that did not change on screen would end with a single
-  /// frame, and a video needs two (the Flutter SDK keeps a frame at every tap for the same reason).
-  func captureNow() {
-    guard let options = config, let picture = frame(options, scale: governor.mode(signals.get()).scale), let cg = picture.cgImage,
-      let jpeg = picture.jpegData(compressionQuality: CGFloat(options.imageQuality / 100))
-    else { return }
-    store.add(
-      ReplayFrame(atMs: Int(Date().timeIntervalSince1970 * 1000), bytes: jpeg, width: cg.width, height: cg.height),
-      keep: true)
+  /// The main-thread half of taking one frame right now, to be kept even when it repeats the last
+  /// one: the moment the report was opened. Without it an app that did not change on screen would
+  /// end with a single frame, and a video needs two (the Flutter SDK keeps a frame at every tap for
+  /// the same reason). The caller must then call `keep` off the main thread, before `snapshot()`.
+  func captureNow() -> PendingCapture? {
+    let generation = store.currentGeneration()
+    guard let options = config, let pending = snapshot(options, scale: governor.mode(signals.get()).scale) else {
+      return nil
+    }
+    return PendingCapture(shot: pending, quality: CGFloat(options.imageQuality / 100), generation: generation)
+  }
+
+  /// The other half: masks, luma and JPEG on `encodeQueue`, and the frame added with `keep`. The
+  /// queue is serial, so a `tick` encode already in flight ends first and its frame lands before
+  /// this one. It blocks until the frame is in the store, so `snapshot()` right after sees it. Never
+  /// call it on the main thread or from `encodeQueue`; the work on that queue never waits on main.
+  nonisolated func keep(_ capture: PendingCapture) {
+    let store = self.store
+    encodeQueue.sync {
+      let picture = capture.shot.finish()
+      guard let cg = picture.cgImage, let jpeg = picture.jpegData(compressionQuality: capture.quality) else { return }
+      store.add(
+        ReplayFrame(atMs: Int(Date().timeIntervalSince1970 * 1000), bytes: jpeg, width: cg.width, height: cg.height),
+        generation: capture.generation,
+        keep: true)
+    }
   }
 
   /// Stops taking frames (while a report is open) and keeps them.
@@ -97,18 +115,22 @@ final class ReplayRecorder {
     readSignalsIfDue()
     if mode.paused { return }
     let startedAt = DispatchTime.now()
-    guard let picture = frame(options, scale: mode.scale) else { return }
+    // Only the window copy runs here; the masks, the luma and the JPEG are made on `encodeQueue`.
+    guard let pending = snapshot(options, scale: mode.scale) else { return }
     // What the capture cost the main thread is what the app felt: the governor sees it.
     governor.captured(Double(DispatchTime.now().uptimeNanoseconds - startedAt.uptimeNanoseconds) / 1e6)
     busy = true
     let quality = CGFloat(options.imageQuality / 100)
     let store = self.store
+    let generation = store.currentGeneration()
     encodeQueue.async { [weak self] in
       defer { DispatchQueue.main.async { MainActor.assumeIsolated { self?.busy = false } } }
+      let picture = pending.finish()
       guard let cg = picture.cgImage, let jpeg = picture.jpegData(compressionQuality: quality) else { return }
       store.add(
         ReplayFrame(
-          atMs: Int(Date().timeIntervalSince1970 * 1000), bytes: jpeg, width: cg.width, height: cg.height))
+          atMs: Int(Date().timeIntervalSince1970 * 1000), bytes: jpeg, width: cg.width, height: cg.height),
+        generation: generation)
     }
   }
 }
@@ -116,34 +138,52 @@ final class ReplayRecorder {
 extension ReplayRecorder {
   /// The system is asked every few seconds and off the main thread, never on every frame.
   fileprivate func readSignalsIfDue() {
-    guard Date().timeIntervalSince(signalsAt) >= 10 else { return }
+    guard abs(Date().timeIntervalSince(signalsAt)) >= 10 else { return }
     signalsAt = Date()
     let cache = signals
     encodeQueue.async { cache.set(DeviceSignals.read(directory: FileManager.default.temporaryDirectory)) }
   }
 
-  /// The window now, masked. Never above 1x: the replay needs the layout, not the sharpness.
-  fileprivate func frame(_ options: ReplayConfig, scale: Double) -> UIImage? {
-    try? ScreenCapture.render(
+  /// The window now, not yet masked (`PendingShot.finish` does that, on any queue). Never above
+  /// 1x: the replay needs the layout, not the sharpness.
+  fileprivate func snapshot(_ options: ReplayConfig, scale: Double) -> PendingShot? {
+    try? ScreenCapture.snapshot(
       maxSide: max(CGFloat(options.maxSide * scale), 120), maxScale: 1,
       options: MaskOptions(text: options.maskAllText, images: options.maskAllImages))
   }
+}
+
+/// A frame taken on the main thread and still to be masked and encoded (see `ReplayRecorder.keep`).
+struct PendingCapture: Sendable {
+  let shot: PendingShot
+  let quality: CGFloat
+  let generation: Int
 }
 
 /// The frames, behind a lock: the recorder adds from a queue and a report reads from another.
 final class ReplayStore: @unchecked Sendable {
   private let lock = NSLock()
   private var buffer: ReplayBuffer?
+  /// Incremented on every reset so an in-flight JPEG encode from an earlier session is dropped.
+  private var generation = 0
+
+  func currentGeneration() -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return generation
+  }
 
   func reset(_ buffer: ReplayBuffer?) {
     lock.lock()
     defer { lock.unlock() }
+    generation &+= 1
     self.buffer = buffer
   }
 
-  func add(_ frame: ReplayFrame, keep: Bool = false) {
+  func add(_ frame: ReplayFrame, generation expected: Int, keep: Bool = false) {
     lock.lock()
     defer { lock.unlock() }
+    guard generation == expected else { return }
     buffer?.add(frame, keep: keep)
   }
 

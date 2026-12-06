@@ -23,6 +23,7 @@ import {
   type Sleep,
   type UploadResult,
 } from './core/index.ts';
+import { SerialQueue } from './core/serial.ts';
 import type { HttpCall } from './hooks/xhr.ts';
 import type { NabrilaReplayOptions } from './types.ts';
 import { session } from './session.ts';
@@ -99,6 +100,12 @@ export class NabrilaRuntime {
   readonly config: RemoteConfig;
   /** Bumped by {@link clearSession}: a call that began in an earlier session is dropped. */
   session = 0;
+  private saveGen = 0;
+  private readonly eventsQueue = new SerialQueue();
+  private replayStarted = false;
+  private replayNeedsRestart = false;
+  private disposed = false;
+  private _paused = false;
   activeRoute: string | null = null;
   shake: boolean;
   /** Turned off by the remote switch for a phone model whose encoder is known to crash. */
@@ -107,7 +114,25 @@ export class NabrilaRuntime {
    * True while the report screens are open: what the person does in them (taps, logs, the
    * requests the flow makes) is not what the report is about, so nothing is recorded.
    */
-  paused = false;
+  get paused(): boolean {
+    return this._paused;
+  }
+  set paused(value: boolean) {
+    const wasPaused = this._paused;
+    this._paused = value;
+    if (
+      wasPaused &&
+      !value &&
+      this.replayNeedsRestart &&
+      !this.disposed &&
+      this.replayOn &&
+      this.deps.replayControl
+    ) {
+      this.replayNeedsRestart = false;
+      this.replayStarted = true;
+      this.deps.replayControl.start();
+    }
+  }
   /** The flow that is running now, so a second `open()` shares it. */
   inFlight: Promise<unknown> | null = null;
   /** Links of reports that went out after the flow closed and nobody has seen yet. */
@@ -172,22 +197,38 @@ export class NabrilaRuntime {
   start(): void {
     this.delivery.start();
     void this.restoreSavedEvents();
-    if (this.replayOn) this.deps.replayControl?.start();
+    if (this.replayOn && this.deps.replayControl) {
+      this.replayStarted = true;
+      this.deps.replayControl.start();
+    }
     void this.config
       .apply(
         () => {
           this.replayOn = false;
+          this.replayStarted = false;
+          this.replayNeedsRestart = false;
           this.deps.replayControl?.stop();
         },
         () => {
+          if (this.disposed) return;
           this.replayOn = this.deps.replay !== null;
-          if (this.replayOn) this.deps.replayControl?.start();
+          if (this.replayOn && this.deps.replayControl) {
+            if (this._paused) {
+              this.replayNeedsRestart = true;
+            } else {
+              this.replayStarted = true;
+              this.deps.replayControl.start();
+            }
+          }
         }
       )
       .catch(() => undefined);
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.replayStarted = false;
+    this.replayNeedsRestart = false;
     this.delivery.dispose();
   }
 
@@ -195,18 +236,22 @@ export class NabrilaRuntime {
   async restoreSavedEvents(): Promise<void> {
     const session = this.session;
     const { ports } = this.deps;
-    const older = await restoreEvents(ports.storage, ports.clock);
+    const older = await this.eventsQueue.run(() => restoreEvents(ports.storage, ports.clock));
     // A session cleared meanwhile is a person who left: their events are not for the next one.
     if (session === this.session && older.length > 0) this.buffer.prepend(older);
   }
 
   /** Keeps the last events on the phone; called when the app goes to the background. */
   async saveEvents(): Promise<void> {
+    const gen = this.saveGen;
     const { ports } = this.deps;
     // iOS grants a few seconds to finish a write once the app is in the background.
     const task = await ports.background.begin().catch(() => null);
     try {
-      await saveEvents(ports.storage, this.buffer, ports.clock);
+      await this.eventsQueue.run(async () => {
+        if (gen !== this.saveGen) return;
+        await saveEvents(ports.storage, this.buffer, ports.clock);
+      });
     } finally {
       if (task !== null) void ports.background.end(task).catch(() => undefined);
     }
@@ -219,9 +264,21 @@ export class NabrilaRuntime {
   /** Forgets what was recorded so far, for when the signed-in person changes. */
   clearSession(): void {
     this.session++;
+    this.saveGen++;
     this.buffer.clear();
     this.activeRoute = null;
-    void clearSavedEvents(this.deps.ports.storage);
+    if (this.replayStarted && this.replayOn && this.deps.replayControl) {
+      // Clear native replay frames so the previous user's screens never enter the next session.
+      // Never restart recording while the report flow itself is open (`paused`); defer until close.
+      this.deps.replayControl.stop();
+      if (!this._paused) {
+        this.deps.replayControl.start();
+      } else {
+        this.replayStarted = false;
+        this.replayNeedsRestart = true;
+      }
+    }
+    void this.eventsQueue.run(() => clearSavedEvents(this.deps.ports.storage));
   }
 
   /** `null` coordinates for a tap inside a `NabrilaMask`. */
@@ -251,7 +308,7 @@ export class NabrilaRuntime {
       RecordedEvent.log({
         at: this.now(),
         level,
-        message: redactText(clip(message, MAX_LOG_MESSAGE)),
+        message: clip(redactText(message), MAX_LOG_MESSAGE),
         stackTrace: stackTrace === undefined ? null : redactText(stackTrace),
       })
     );

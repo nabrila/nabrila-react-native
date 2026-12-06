@@ -1,4 +1,4 @@
-import { isTextContentType } from '../core/index.ts';
+import { clip, isTextContentType } from '../core/index.ts';
 import { guard } from '../guard.ts';
 
 /** Most bytes of a body kept for its preview. */
@@ -54,23 +54,31 @@ export function utf8Length(text: string): number {
     if (code < 0x80) bytes += 1;
     else if (code < 0x800) bytes += 2;
     else if (code >= 0xd800 && code <= 0xdbff) {
-      bytes += 4;
-      i++;
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        // Lone high surrogate encodes as U+FFFD (3 UTF-8 bytes) without skipping the next code unit.
+        bytes += 3;
+      }
     } else bytes += 3;
   }
   return bytes;
 }
 
 function sizeOf(body: unknown): number | null {
+  if (body === null || body === undefined) return null;
   if (typeof body === 'string') return utf8Length(body);
-  const { byteLength, size } = (body ?? {}) as { byteLength?: unknown; size?: unknown };
+  const { byteLength, size } = body as { byteLength?: unknown; size?: unknown };
   if (typeof byteLength === 'number') return byteLength;
   return typeof size === 'number' ? size : null;
 }
 
 function parseHeaders(text: string | null | undefined): Record<string, string> {
+  if (!text) return {};
   const out: Record<string, string> = {};
-  for (const line of (text ?? '').split(/\r?\n/)) {
+  for (const line of text.split(/\r?\n/)) {
     const colon = line.indexOf(':');
     if (colon <= 0) continue;
     const name = line.slice(0, colon).trim().toLowerCase();
@@ -80,8 +88,7 @@ function parseHeaders(text: string | null | undefined): Record<string, string> {
   return out;
 }
 
-const clipBytes = (text: string) =>
-  text.length > MAX_PREVIEW_BYTES ? text.slice(0, MAX_PREVIEW_BYTES) : text;
+const clipBytes = (text: string) => clip(text, MAX_PREVIEW_BYTES);
 
 /**
  * Patches `XMLHttpRequest`'s prototype: in React Native `fetch`, axios and most libraries go
@@ -117,6 +124,9 @@ export function installXhrHook(
             reqBytes: null,
             sent: false,
           });
+        } else {
+          // Drop any previous unsent open() on a reused XHR so ignored requests never log a stale URL.
+          calls.delete(this);
         }
       }, undefined);
       return open.apply(this, args);

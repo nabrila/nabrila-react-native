@@ -12,7 +12,15 @@ export function subscribeShake(onShake: () => void): () => void {
   const native = loadNative();
   if (!native) return () => {};
   const subscription = native.onShake(guarded(onShake));
-  if (subscribers++ === 0) native.startShake();
+  if (subscribers === 0) {
+    try {
+      native.startShake();
+    } catch (error) {
+      subscription.remove();
+      throw error;
+    }
+  }
+  subscribers++;
   let active = true;
   return () => {
     if (!active) return;

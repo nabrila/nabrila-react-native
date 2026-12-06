@@ -56,4 +56,15 @@ class ReplayAdaptationTest {
     a.refreshIfDue()
     assertEquals(1.0, a.mode().scale, 0.0)
   }
+
+  @Test
+  fun backwardsClockJumpDoesNotFreezeSignalRefreshes() {
+    now = 50_000
+    val a = adaptation()
+    assertTrue(a.refreshIfDue())
+    // Clock steps backwards by 40 seconds: must still refresh instead of freezing for 50 seconds.
+    now = 10_000
+    assertTrue(a.refreshIfDue())
+    assertEquals(2, reads)
+  }
 }

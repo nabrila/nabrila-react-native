@@ -77,18 +77,24 @@ export interface SubtleLike {
   ): Promise<ArrayBuffer>;
 }
 
+function asBufferView(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  return bytes.buffer instanceof ArrayBuffer
+    ? (bytes as Uint8Array<ArrayBuffer>)
+    : new Uint8Array(bytes);
+}
+
 export function createWebCryptoSealer(subtle: SubtleLike): Sealer {
   return async ({ key, iv, aad, plain }) => {
-    const aes = await subtle.importKey('raw', new Uint8Array(key), 'AES-GCM', false, ['encrypt']);
+    const aes = await subtle.importKey('raw', asBufferView(key), 'AES-GCM', false, ['encrypt']);
     const sealed = await subtle.encrypt(
       {
         name: 'AES-GCM',
-        iv: new Uint8Array(iv),
-        additionalData: new Uint8Array(aad),
+        iv: asBufferView(iv),
+        additionalData: asBufferView(aad),
         tagLength: 128,
       },
       aes as never,
-      new Uint8Array(plain)
+      asBufferView(plain)
     );
     return new Uint8Array(sealed);
   };
@@ -100,22 +106,29 @@ export function buildPayload(
   png: Uint8Array | null,
   blobs: readonly Uint8Array[] = []
 ): Uint8Array {
-  const parts = [...(png ? [png] : []), ...blobs];
-  const out = new Uint8Array(
-    4 + jsonSegment.length + parts.reduce((sum, part) => sum + part.length, 0)
-  );
+  let total = 4 + jsonSegment.length + (png ? png.length : 0);
+  for (const blob of blobs) total += blob.length;
+  const out = new Uint8Array(total);
   new DataView(out.buffer).setUint32(0, jsonSegment.length, false);
   out.set(jsonSegment, 4);
   let at = 4 + jsonSegment.length;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.length;
+  if (png) {
+    out.set(png, at);
+    at += png.length;
+  }
+  for (const blob of blobs) {
+    out.set(blob, at);
+    at += blob.length;
   }
   return out;
 }
 
 /** The 18 header bytes: magic, version, flags and the IV. */
 export function buildHeader(flags: number, iv: Uint8Array): Uint8Array {
+  if (iv.length !== ENVELOPE_SPEC.ivBytes) throw new RangeError('iv must be 12 bytes');
+  if (!Number.isInteger(flags) || flags < 0 || flags > 255) {
+    throw new RangeError('flags must fit one byte');
+  }
   const header = new Uint8Array(ENVELOPE_HEADER_BYTES);
   header.set(ENVELOPE_SPEC.magic, 0);
   header[4] = ENVELOPE_SPEC.version;
@@ -135,7 +148,10 @@ export async function sealPayload(args: {
   flags: number;
   sealer: Sealer;
 }): Promise<Uint8Array> {
+  if (args.key.length !== ENVELOPE_SPEC.keyBytes) throw new RangeError('key must be 32 bytes');
   const header = buildHeader(args.flags, args.iv);
+  const total = ENVELOPE_HEADER_BYTES + args.plain.length + ENVELOPE_SPEC.tagBytes;
+  if (total > MAX_ENVELOPE_BYTES) throw new EnvelopeTooLargeError(total);
   const sealed = await args.sealer({
     key: args.key,
     iv: args.iv,

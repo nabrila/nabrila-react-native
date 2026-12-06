@@ -49,7 +49,14 @@ export class Shipment {
           this.snapshot
         );
       }
-      return await this.runtime.delivery.deliver(this.pending);
+      const outcome = await this.runtime.delivery.deliver(this.pending);
+      if (outcome.kind === 'failed' && !outcome.saved) {
+        // Permanent refusal already removed the envelope from disk: clear so a retry reseals.
+        const old = this.pending;
+        this.pending = null;
+        this.runtime.delivery.release(old);
+      }
+      return outcome;
     } catch (error) {
       const failure = failureOf(error);
       // Once sealed, the report is on the phone and the drain sends it later.

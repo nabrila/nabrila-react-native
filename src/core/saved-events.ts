@@ -6,7 +6,7 @@
  * the session is cleared or the SDK is turned off.
  */
 
-import { RecordedEvent, type EventBuffer } from './events.ts';
+import { MAX_EVENTS, RecordedEvent, type EventBuffer } from './events.ts';
 import type { Clock, TextStore } from './ports.ts';
 
 export const SAVED_EVENTS_FILE = 'loop/events.json';
@@ -20,7 +20,7 @@ export async function saveEvents(
   clock: Clock
 ): Promise<void> {
   try {
-    const events = buffer.snapshot();
+    const events = buffer.snapshot().slice(-MAX_EVENTS);
     if (events.length === 0) return await storage.remove(SAVED_EVENTS_FILE);
     await storage.write(
       SAVED_EVENTS_FILE,
@@ -38,12 +38,19 @@ export async function restoreEvents(storage: TextStore, clock: Clock): Promise<R
     if (text === null) return [];
     const json = JSON.parse(text) as { v?: unknown; savedAt?: unknown; events?: unknown } | null;
     if (typeof json !== 'object' || json === null || json.v !== 1) return [];
-    if (typeof json.savedAt !== 'number' || !Array.isArray(json.events)) return [];
+    if (
+      typeof json.savedAt !== 'number' ||
+      !Number.isFinite(json.savedAt) ||
+      !Array.isArray(json.events)
+    ) {
+      return [];
+    }
     // A clock moved by hours either way counts as old too.
     if (Math.abs(clock() - json.savedAt) > SAVED_EVENTS_MAX_AGE_MS) return [];
     return json.events
       .map((entry) => RecordedEvent.fromSaved(entry))
-      .filter((event): event is RecordedEvent => event !== null);
+      .filter((event): event is RecordedEvent => event !== null)
+      .slice(-MAX_EVENTS);
   } catch {
     return [];
   }

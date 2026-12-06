@@ -75,7 +75,7 @@ export class ReportOutbox {
         nextAt: now,
       });
       await report.write();
-      await this.trim();
+      await this.trim(report.name);
       return report;
     });
   }
@@ -117,16 +117,24 @@ export class ReportOutbox {
     return out.sort((a, b) => a.createdAt - b.createdAt);
   }
 
-  private async trim(): Promise<void> {
+  private async trim(keepName: string): Promise<void> {
     const all = await this.list();
-    for (const old of all.slice(0, Math.max(0, all.length - MAX_REPORTS))) await old.remove();
+    // Never evict the report just added, even if the system clock jumped backwards.
+    const candidates = all.filter((r) => r.name !== keepName);
+    const excess = Math.max(0, all.length - MAX_REPORTS);
+    const dropped = new Set<string>();
+    for (const old of candidates.slice(0, excess)) {
+      await this.removeFiles(old.name);
+      dropped.add(old.name);
+    }
     // A sent report keeps only its small state: only the ones still to send weigh.
-    const waiting = all.slice(Math.max(0, all.length - MAX_REPORTS)).filter((r) => !r.sent);
+    const waiting = all.filter((r) => !dropped.has(r.name) && !r.sent);
     let bytes = waiting.reduce((sum, r) => sum + r.envelopeBytes, 0);
-    for (const old of waiting.slice(0, -1)) {
+    for (const old of waiting) {
       if (bytes <= MAX_OUTBOX_BYTES) break;
+      if (old.name === keepName) continue;
       bytes -= old.envelopeBytes;
-      await old.remove();
+      await this.removeFiles(old.name);
     }
   }
 

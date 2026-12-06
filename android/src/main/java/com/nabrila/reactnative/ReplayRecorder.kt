@@ -42,9 +42,16 @@ internal class ReplayRecorder(
   private val signals: (() -> Signals)? = null,
 ) {
   private val handler = Handler(Looper.getMainLooper())
+  /** The one spare picture between frames; freed by stop and pause. */
+  private val spare = ReusePool<Bitmap>(
+    { if (it.isRecycled) -1 to -1 else it.width to it.height },
+    { it.recycle() },
+  )
   private val lock = Any()
   private var config: ReplayConfig? = null
   private var buffer: ReplayBuffer? = null
+  /** Incremented on start/stop so an in-flight JPEG encode from an earlier session is dropped. */
+  private var generation = 0L
   @Volatile private var adaptation: ReplayAdaptation? = null
   @Volatile private var paused = false
   @Volatile private var busy = false
@@ -55,9 +62,15 @@ internal class ReplayRecorder(
     override fun run() {
       val current = config ?: return
       val adapt = adaptation
-      handler.postDelayed(this, adapt?.mode()?.intervalMs ?: current.frameIntervalMs)
+      handler.postDelayed(this, (adapt?.mode()?.intervalMs ?: current.frameIntervalMs).coerceAtLeast(100L))
       // The system read never runs on the main thread, and at most every few seconds.
-      if (adapt != null) worker.execute { adapt.refreshIfDue() }
+      if (adapt != null) {
+        try {
+          worker.execute { adapt.refreshIfDue() }
+        } catch (_: Throwable) {
+          // Executor already shut down during invalidate(): never crash the main thread.
+        }
+      }
       takeFrame(current, adapt)
     }
   }
@@ -68,11 +81,14 @@ internal class ReplayRecorder(
   fun start(options: ReplayConfig) {
     if (config != null) return
     config = options
-    synchronized(lock) { buffer = ReplayBuffer(options.maxFrames, options.maxMemoryBytes) }
+    synchronized(lock) {
+      generation++
+      buffer = ReplayBuffer(options.maxFrames, options.maxMemoryBytes)
+    }
     adaptation = signals?.let { ReplayAdaptation(options.frameIntervalMs, it, clock) }
     paused = false
     dirty = true
-    handler.postDelayed(tick, options.frameIntervalMs)
+    handler.postDelayed(tick, options.frameIntervalMs.coerceAtLeast(100L))
   }
 
   fun stop() {
@@ -80,12 +96,17 @@ internal class ReplayRecorder(
     adaptation = null
     handler.removeCallbacks(tick)
     unwatch()
-    synchronized(lock) { buffer = null }
+    spare.clear()
+    synchronized(lock) {
+      generation++
+      buffer = null
+    }
   }
 
   /** Stops taking frames (while a report is open) and keeps them. */
   fun pause() {
     paused = true
+    spare.clear()
   }
 
   fun resume() {
@@ -120,31 +141,43 @@ internal class ReplayRecorder(
     val side = (base * (mode?.scale ?: 1.0)).toInt().coerceAtLeast(MIN_SIDE)
     dirty = false
     busy = true
-    val startedAt = clock()
-    capture.start(act, side, MaskOptions(options.maskAllText, options.maskAllImages)) { bitmap, _ ->
-      // How long the copy took on the main thread is what the app felt: the governor sees it.
-      if (bitmap != null) adapt?.captured(clock() - startedAt)
+    val gen = synchronized(lock) { generation }
+    val epoch = spare.epoch()
+    val cost = MainCost { ms -> adapt?.captured(ms) }
+    val mainNs = capture.start(act, side, MaskOptions(options.maskAllText, options.maskAllImages), reuse = { w, h -> spare.take(w, h) }) { bitmap, _ ->
       if (bitmap == null) {
         busy = false
       } else {
-        worker.execute {
-          try {
-            store(bitmap, options)
-          } finally {
-            bitmap.recycle()
-            busy = false
+        // What the app felt: only the main thread's share (reading the views and asking for the
+        // copy), not the wait for the copy nor the painting, which run on the capture thread.
+        cost.succeeded()
+        try {
+          worker.execute {
+            try {
+              store(bitmap, options, gen)
+            } finally {
+              // Back to the spare only after its JPEG is written; stop/pause since then frees it.
+              spare.give(bitmap, epoch)
+              busy = false
+            }
           }
+        } catch (_: Throwable) {
+          bitmap.recycle()
+          busy = false
         }
       }
     }
+    cost.measured(mainNs / 1_000_000)
   }
 
-  private fun store(bitmap: Bitmap, options: ReplayConfig) {
+  private fun store(bitmap: Bitmap, options: ReplayConfig, expectedGeneration: Long) {
     try {
       val out = ByteArrayOutputStream(32 * 1024)
       if (!bitmap.compress(Bitmap.CompressFormat.JPEG, options.imageQuality, out)) return
       val frame = ReplayFrame(clock(), out.toByteArray(), bitmap.width, bitmap.height)
-      synchronized(lock) { buffer?.add(frame) }
+      synchronized(lock) {
+        if (generation == expectedGeneration) buffer?.add(frame)
+      }
     } catch (_: Throwable) {
       // A frame that fails is a frame missing, never a crash.
     }

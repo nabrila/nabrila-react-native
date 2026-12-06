@@ -148,8 +148,10 @@ the part of the link after `#`, which browsers never send to a server.
 
 Text field values are masked in the screenshot and replay and never copied into
 the report. They can still appear in URLs, logs or request bodies your app itself
-sends. Before sending, the tester sees a summary of what the report carries. Every
-field the SDK sends is listed in
+sends. Before sending, the tester sees a summary of what the report carries. On
+iOS, the package bundles Apple's `PrivacyInfo.xcprivacy` privacy manifest so
+Xcode includes it automatically in your app's privacy report. Every field the
+SDK sends is listed in
 [What data it sends](https://nabrila.com/en/docs/data-collected).
 
 ## Learn more

@@ -15,7 +15,7 @@ func captureScale(size: CGSize, screenScale: CGFloat, maxSide: CGFloat) -> CGFlo
 /// view scrolled away paints nothing.
 func maskRect(_ box: CGRect, in picture: CGRect) -> CGRect? {
   let rect = box.intersection(picture)
-  return rect.isNull || rect.width < 1 || rect.height < 1 ? nil : rect
+  return rect.isNull || rect.width <= 0 || rect.height <= 0 ? nil : rect
 }
 
 /// Light areas get the light placeholder and dark ones the dark one (mean brightness 0...255).
