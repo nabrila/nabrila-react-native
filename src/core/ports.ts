@@ -61,7 +61,11 @@ export type Attachment = {
 export type Screenshot = Attachment & { width: number; height: number };
 
 /** The replay as the native side packed it to fit the envelope, with the manifest's `replay`. */
-export type ReplayTake = Attachment & { meta: ReplayMeta };
+export type ReplayTake = Attachment & {
+  meta: ReplayMeta;
+  /** The instant its `tMs` count from, when the recording says it: the events then do too. */
+  originMs?: number;
+};
 
 export interface CapturePort {
   /** Takes the screen with the masks applied. Rejects when it cannot. */

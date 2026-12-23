@@ -1,12 +1,5 @@
 import UIKit
 
-/// What else is hidden besides the views named `maskName`. Text fields are always hidden (what a
-/// person types is private); `text` and `images` widen it to every text and every image.
-struct MaskOptions {
-  var text = false
-  var images = false
-}
-
 /// A screenshot written to the attachments folder.
 struct CapturedScreen {
   let ref: String
@@ -15,7 +8,33 @@ struct CapturedScreen {
   let height: Int
 }
 
-/// The screenshot of the key window with every `nabrila-mask` view painted over, from
+/// Why there is no picture right now. There can be one in a moment.
+enum NotYet: Error {
+  /// Something hidden may be drawn out of its place (`ViewScan.isLifted`).
+  case lifted
+  /// Something inside a mask may be lit, for so long.
+  case lit(ms: Int)
+  /// Something hidden moves on its own (`ScreenBoxes.movedAlone`).
+  case moving
+  /// The window has nothing on screen yet.
+  case undrawn
+
+  /// Whether covering more is enough for a picture that cannot wait.
+  var canBeCovered: Bool {
+    switch self {
+    case .lit, .moving: return true
+    case .lifted, .undrawn: return false
+    }
+  }
+
+  /// When it is worth trying again. A finger that is down, or a menu, can stay for long.
+  var lookAgainMs: Int {
+    if case .lit(let ms) = self { return min(max(ms, 1), 250) }
+    return 250
+  }
+}
+
+/// The screenshot of the app's windows with every `nabrila-mask` view painted over, from
 /// `drawHierarchy(in:afterScreenUpdates:)`: it renders what the screen shows, video and maps
 /// included. Must run on the main thread (it reads the view tree).
 @MainActor
@@ -23,9 +42,45 @@ enum ScreenCapture {
   /// How maps, web views and video players are marked; nil marks nothing.
   static var nativeMark: NativeViewMark?
 
-  static func capture(maxSide: CGFloat, attachments: Attachments) throws -> CapturedScreen {
-    let picture = try render(maxSide: maxSide, maxScale: nil, options: MaskOptions())
-    guard let png = picture.pngData(), let cg = picture.cgImage else {
+  /// The report's PNG. It waits, without blocking the main thread, for a transition to end and for what
+  /// the last touch lit to go out or something hidden to stop, and gives up after a second: what may
+  /// still be lit is covered whole then, and what still moves with room around it. The main thread only reads the view tree and copies the window; the masks, the PNG and the
+  /// file are made on `queue`, which also gets `done`.
+  static func captureSettled(
+    maxSide: CGFloat, attachments: Attachments, queue: DispatchQueue,
+    hold: TransitionHold = TransitionHold(stepMs: 50, limitMs: 1000),
+    done: @escaping (Result<CapturedScreen, Error>) -> Void
+  ) {
+    let waits = !hold.isOver(nowMs: uptimeMs())
+    func later(_ reason: Error? = nil) {
+      var hold = hold
+      var delay = hold.retry(nowMs: uptimeMs())
+      // The time ran out while something was lit or moved: the next one no longer waits for that.
+      if delay == nil, waits, (reason as? NotYet)?.canBeCovered == true { delay = 0 }
+      guard let delay else {
+        let failure = NativeFailure(code: "capture_failed", message: "the screen did not settle")
+        return queue.async { done(.failure(failure)) }
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) {
+        MainActor.assumeIsolated {
+          captureSettled(maxSide: maxSide, attachments: attachments, queue: queue, hold: hold, done: done)
+        }
+      }
+    }
+    if isMoving { return later() }
+    snapshotSoon(
+      maxSide: maxSide, maxScale: nil, options: MaskOptions(), copier: WindowCopier(exact: true),
+      waits: waits
+    ) { taken in
+      // A transition that started meanwhile: wait for it too.
+      if isMoving { return later() }
+      if case .failure(let error) = taken, error is NotYet { return later(error) }
+      queue.async { done(taken.flatMap { shot in Result { try write(shot, attachments: attachments) } }) }
+    }
+  }
+
+  nonisolated private static func write(_ shot: PendingShot, attachments: Attachments) throws -> CapturedScreen {
+    guard let picture = shot.finish(), let png = picture.pngData(), let cg = picture.cgImage else {
       throw NativeFailure(code: "capture_failed", message: "PNG encoding failed")
     }
     // The viewer refuses a PNG of more than 8 bits per channel (wide-color screens give 16).
@@ -42,17 +97,88 @@ enum ScreenCapture {
     return CapturedScreen(ref: made.ref, bytes: png.count, width: cg.width, height: cg.height)
   }
 
-  /// The key window drawn at the screen's scale, lowered so the longest side stays within
-  /// `maxSide` pixels and never above `maxScale`, with every mask painted over.
-  static func render(maxSide: CGFloat, maxScale: CGFloat?, options: MaskOptions) throws -> UIImage {
-    try snapshot(maxSide: maxSide, maxScale: maxScale, options: options).finish()
+  /// Whether a screen is coming or going in what a picture would show.
+  static var isMoving: Bool { AppWindows.shown().contains(where: ScreenTransition.running) }
+
+  /// Time from the first reading of the view tree to the last ones: a few display frames.
+  private static let settleDelay = DispatchTimeInterval.milliseconds(46)
+  /// What a change that just left for the screen takes to be in the copy too.
+  private static let freshDelay = DispatchTimeInterval.milliseconds(4)
+  /// What is covered around something hidden that never stops, in points: half as much again as the furthest
+  /// that a copy was seen from its last readings.
+  private static let movingRoom: CGFloat = 48
+  /// Readings before the one that goes with the copy, at most.
+  private static let mostReadings = 5
+
+  /// Reads what is hidden now, copies the window a moment later and hides what any reading found. The
+  /// copy shows the last frame put on screen, which can still hold a view that the tree no longer has (a
+  /// modal just dismissed, a list just scrolled); the first reading covers it. It can also show the one
+  /// before the last: a reading right before the copy knows where that one had a field that shakes.
+  /// `motion` learns which lists there are and when a picture was taken, and tells when what the
+  /// picture shows got on screen. `copier` picks how the window is copied; without one, the system
+  /// resizes it. With `waits` it fails while something inside a mask may be lit, if it is worth waiting, and
+  /// while something hidden moves on its own; without it, more is covered meanwhile.
+  static func snapshotSoon(
+    maxSide: CGFloat, maxScale: CGFloat?, options: MaskOptions, motion: ReplayMotion? = nil,
+    copier: WindowCopier? = nil, waits: Bool = false,
+    done: @escaping @MainActor (Result<PendingShot, Error>) -> Void
+  ) {
+    var earlier: [ScreenBoxes] = []
+    var spentMs = 0.0
+    /// Reads what is hidden and, `delay` later, copies the window or reads once more.
+    func read(then delay: DispatchTimeInterval, left: Int) {
+      let began = DispatchTime.now()
+      let windows = AppWindows.shown()
+      let now = ScreenBoxes(of: windows, options: options, wantNative: nativeMark != nil)
+      motion?.found(now.lists)
+      earlier.append(now)
+      spentMs += elapsedMs(since: began)
+      if let reason = notYet(earlier, in: windows.first, waits) { return done(.failure(reason)) }
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+        MainActor.assumeIsolated {
+          let isFirst = left == mostReadings
+          if isFirst || left > 1 && motion?.isFresh == true { return read(then: freshDelay, left: left - 1) }
+          let again = DispatchTime.now()
+          var taken = Result {
+            try snapshot(
+              maxSide: maxSide, maxScale: maxScale, options: options, earlier: earlier, motion: motion,
+              copier: copier, waits: waits)
+          }
+          if case .success(var shot) = taken {
+            shot.mainMs = spentMs + elapsedMs(since: again)
+            taken = .success(shot)
+          }
+          done(taken)
+        }
+      }
+    }
+    read(then: settleDelay, left: mostReadings)
   }
 
-  /// The main-thread half of `render`: reads the view tree (the boxes to hide) and draws the window
-  /// once. The masks are painted later, by `PendingShot.finish`, from the bitmap alone, so it can
-  /// run on another queue.
-  static func snapshot(maxSide: CGFloat, maxScale: CGFloat?, options: MaskOptions) throws -> PendingShot {
-    guard let window = keyWindow() else {
+  private static func elapsedMs(since start: DispatchTime) -> Double {
+    Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
+  }
+
+  /// Why the last of `looks` allows no picture.
+  private static func notYet(_ looks: [ScreenBoxes], in window: UIWindow?, _ waits: Bool) -> NotYet? {
+    guard let found = looks.last else { return nil }
+    if found.isLifted { return .lifted }
+    if waits && ScreenBoxes.movedAlone(looks.suffix(2)) { return .moving }
+    guard let window, !found.named.isEmpty else { return nil }
+    let ms = MaskWatcher.shared.waitMs(for: found.named.boxes, in: window)
+    return waits && ms > 0 ? .lit(ms: ms) : nil
+  }
+
+  /// The main-thread half of a picture: reads the view tree (the boxes to hide, with the ones of `earlier`)
+  /// and draws the windows once, the screen's scale lowered so the longest side stays within
+  /// `maxSide` pixels and never above `maxScale`. The masks are painted later, by
+  /// `PendingShot.finish`, from the bitmap alone, so it can run on another queue.
+  private static func snapshot(
+    maxSide: CGFloat, maxScale: CGFloat?, options: MaskOptions, earlier: [ScreenBoxes], motion: ReplayMotion?,
+    copier: WindowCopier?, waits: Bool
+  ) throws -> PendingShot {
+    let windows = AppWindows.shown()
+    guard let window = windows.first else {
       throw NativeFailure(code: "capture_failed", message: "there is no window to capture")
     }
     let bounds = window.bounds
@@ -67,18 +193,20 @@ enum ScreenCapture {
     // 16-bit extended-range PNG on wide-color screens, which is three times as heavy and which the
     // viewer refuses.
     format.preferredRange = .standard
-    let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
-    let mark = nativeMark
-    let found = scan(window, options: options, wantNative: mark != nil)
-    let boxes = found.masks.compactMap { maskRect($0.convert($0.bounds, to: window), in: bounds) }
-    let nativeBoxes = found.natives.compactMap { maskRect($0.convert($0.bounds, to: window), in: bounds) }
-    let shot = renderer.image { _ in
-      window.drawHierarchy(in: bounds, afterScreenUpdates: false)
-    }
-    return PendingShot(shot: shot, bounds: bounds, format: format, boxes: boxes, nativeBoxes: nativeBoxes, mark: mark)
+    let found = ScreenBoxes(of: windows, options: options, wantNative: nativeMark != nil)
+    let looks = earlier + [found]
+    if let reason = notYet(looks, in: window, waits) { throw reason }
+    var boxes = ScreenBoxes.masks(looks, whole: MaskWatcher.shared.isLit)
+    if !waits && ScreenBoxes.movedAlone(looks) { boxes = boxes.map { $0.insetBy(dx: -movingRoom, dy: -movingRoom) } }
+    let now = PictureTime(sinceMs: epochMs())
+    motion?.picturing()
+    let copy = try (copier ?? WindowCopier()).copy(window, over: Array(windows.dropFirst()), as: format)
+    return PendingShot(
+      copy: copy, bounds: bounds, format: format, boxes: boxes,
+      nativeBoxes: ScreenBoxes.natives(looks), mark: nativeMark, time: motion?.pictured() ?? now)
   }
 
-  private static func keyWindow() -> UIWindow? {
+  static func keyWindow() -> UIWindow? {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     let active = scenes.filter { $0.activationState == .foregroundActive } + scenes
     for scene in active {
@@ -86,103 +214,4 @@ enum ScreenCapture {
     }
     return nil
   }
-
-  /// One walk of the visible views: every one named `maskName`, every text field, and with `options`
-  /// every text and image (`masks`); and, when `wantNative`, every web view, map and video player.
-  private static func scan(_ root: UIView, options: MaskOptions, wantNative: Bool) -> (masks: [UIView], natives: [UIView]) {
-    var masks: [UIView] = []
-    var natives: [UIView] = []
-    visit(root, options, wantNative, &masks, &natives)
-    return (masks, natives)
-  }
-
-  private static func visit(
-    _ view: UIView, _ options: MaskOptions, _ wantNative: Bool, _ masks: inout [UIView], _ natives: inout [UIView]
-  ) {
-    if view.isHidden || view.alpha < 0.01 { return }
-    if isMask(view, options) { masks.append(view) }
-    if wantNative && isNativeView(view) { natives.append(view) }
-    for child in view.subviews { visit(child, options, wantNative, &masks, &natives) }
-  }
-
-  /// React Native keeps `nativeID` as `nativeID` (Paper) or `nativeId` (Fabric).
-  private static let nativeIdKeys: [(key: String, selector: Selector)] = [
-    ("nativeID", Selector(("nativeID"))), ("nativeId", Selector(("nativeId"))),
-  ]
-
-  private static func isMask(_ view: UIView, _ options: MaskOptions) -> Bool {
-    if view is UITextField || view is UITextView { return true }
-    // The class name is only built when a wider option needs it.
-    if options.text || options.images {
-      let kind = String(describing: type(of: view))
-      if options.text && (view is UILabel || kind.contains("Paragraph") || kind.contains("RCTText")) { return true }
-      if options.images && (view is UIImageView || kind.contains("ImageComponentView")) { return true }
-    }
-    if view.accessibilityLabel == maskName || view.accessibilityIdentifier == maskName { return true }
-    for id in nativeIdKeys where view.responds(to: id.selector) {
-      if (view.value(forKey: id.key) as? String) == maskName { return true }
-    }
-    return false
-  }
 }
-
-/// The window already drawn, with the boxes still to hide. It holds no view, only the bitmap and
-/// numbers, so `finish` is safe on any queue and never touches what is on screen.
-struct PendingShot: @unchecked Sendable {
-  let shot: UIImage
-  let bounds: CGRect
-  /// Never changed after `snapshot` built it.
-  let format: UIGraphicsImageRendererFormat
-  let boxes: [CGRect]
-  let nativeBoxes: [CGRect]
-  let mark: NativeViewMark?
-
-  /// The picture with the masks painted over; the bare picture when there is nothing to hide.
-  func finish() -> UIImage {
-    if boxes.isEmpty && nativeBoxes.isEmpty { return shot }
-    let scale = format.scale
-    return UIGraphicsImageRenderer(bounds: bounds, format: format).image { context in
-      shot.draw(in: bounds)
-      // Native views first: a `NabrilaMask` inside one still covers it entirely.
-      if let mark {
-        paintNativeViews(nativeBoxes, mark: mark, scale: scale, in: context.cgContext)
-      }
-      for box in boxes {
-        argbColor(placeholderColor(meanLuma: meanLuma(in: box, scale: scale))).setFill()
-        // Snap outward to whole pixels at format.scale so fractional DPI never leaves an unmasked edge.
-        let minX = floor(box.minX * scale) / scale
-        let minY = floor(box.minY * scale) / scale
-        let maxX = ceil(box.maxX * scale) / scale
-        let maxY = ceil(box.maxY * scale) / scale
-        context.fill(CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY))
-      }
-    }
-  }
-
-  /// Mean brightness of the part of the picture under `box`, on a coarse 8x8 grid.
-  private func meanLuma(in box: CGRect, scale: CGFloat) -> Double {
-    let pixels = CGRect(x: box.minX * scale, y: box.minY * scale, width: box.width * scale, height: box.height * scale).integral
-    guard let cg = shot.cgImage?.cropping(to: pixels) else { return 255 }
-    var rgba = [UInt8](repeating: 0, count: 8 * 8 * 4)
-    let drawn = rgba.withUnsafeMutableBytes { raw -> Bool in
-      guard
-        let context = CGContext(
-          data: raw.baseAddress, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
-          space: lumaColorSpace,
-          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-      else { return false }
-      context.interpolationQuality = .low
-      context.draw(cg, in: CGRect(x: 0, y: 0, width: 8, height: 8))
-      return true
-    }
-    guard drawn else { return 255 }
-    var sum = 0.0
-    for i in stride(from: 0, to: rgba.count, by: 4) {
-      sum += 0.299 * Double(rgba[i]) + 0.587 * Double(rgba[i + 1]) + 0.114 * Double(rgba[i + 2])
-    }
-    return sum / 64
-  }
-}
-
-/// One color space for every luma sample: creating it per box is a needless allocation.
-private let lumaColorSpace = CGColorSpaceCreateDeviceRGB()

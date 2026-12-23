@@ -14,8 +14,8 @@ export function nativeReplayOptions(options: NabrilaReplayOptions): NativeReplay
   return {
     frameIntervalMs: between(options.frameIntervalMs, 1000, 100, 60_000),
     maxFrames: Math.round(between(options.maxFrames, 120, 2, 1000)),
-    maxMemoryBytes: Math.round(between(options.maxMemoryBytes, 4_000_000, 200_000, 100_000_000)),
-    maxSide: Math.round(between(options.maxSide, 960, 240, 4096)),
+    maxMemoryBytes: Math.round(between(options.maxMemoryBytes, 6_000_000, 200_000, 100_000_000)),
+    maxSide: Math.round(between(options.maxSide, 1440, 240, 4096)),
     imageQuality: Math.round(between(options.imageQuality, 45, 10, 100)),
     videoQuality: between(options.videoQuality, 0.5, 0.05, 1),
     maskAllText: options.maskAllText === true,

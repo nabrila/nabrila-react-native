@@ -5,18 +5,18 @@ import {
   ReportDelivery,
   ReportOutbox,
   SentList,
-  clip,
   clearSavedEvents,
   isTextContentType,
   restoreEvents,
   saveEvents,
   putContext,
-  redactText,
+  redactHead,
   routeName,
   sanitizeBody,
   sanitizeHeaders,
   sanitizeUrl,
   MAX_LOG_MESSAGE,
+  MAX_STACK_TRACE,
   type LogLevel,
   type PlatformPorts,
   type Scheduler,
@@ -24,6 +24,7 @@ import {
   type UploadResult,
 } from './core/index.ts';
 import { SerialQueue } from './core/serial.ts';
+import { CallsOnTheWay } from './hooks/waiting.ts';
 import type { HttpCall } from './hooks/xhr.ts';
 import type { NabrilaReplayOptions } from './types.ts';
 import { session } from './session.ts';
@@ -43,13 +44,17 @@ export type RuntimeDeps = {
   replay: NabrilaReplayOptions | null;
   keepKeyOnDevice: boolean;
   captureBodies: boolean;
-  /** Time of events; never jumps when the phone's clock is changed. */
+  /**
+   * Time of events, on the clock the pictures of the replay are timed with. Never a steady one
+   * (`performance.now`): on Android it stops while the phone sleeps, and every tap after that would
+   * be told before its picture.
+   */
   now: () => number;
   scheduler: Scheduler;
   sleep: Sleep;
   log: (message: string) => void;
   /** Turns the native recorder on and off; the remote switch can stop it for a phone model. */
-  replayControl?: { start: () => void; stop: () => void };
+  replayControl?: { start: () => void; stop: () => void; answered?: () => void };
   /** What the report screens need from the phone beyond the core's ports; each may be missing. */
   flow?: FlowCapabilities;
 };
@@ -92,6 +97,8 @@ export class NabrilaRuntime {
   }
 
   readonly buffer = new EventBuffer();
+  /** The app's requests that have no answer yet. */
+  readonly onTheWay = new CallsOnTheWay();
   /** Pairs added with `Nabrila.setContext`, sent with every report. */
   readonly context = new Map<string, string>();
   readonly outbox: ReportOutbox;
@@ -266,6 +273,7 @@ export class NabrilaRuntime {
     this.session++;
     this.saveGen++;
     this.buffer.clear();
+    this.onTheWay.clear();
     this.activeRoute = null;
     if (this.replayStarted && this.replayOn && this.deps.replayControl) {
       // Clear native replay frames so the previous user's screens never enter the next session.
@@ -282,9 +290,16 @@ export class NabrilaRuntime {
   }
 
   /** `null` coordinates for a tap inside a `NabrilaMask`. */
-  recordTap(args: { xNorm: number | null; yNorm: number | null; targetHint: string | null }): void {
-    if (this.paused) return;
-    this.buffer.add(RecordedEvent.tap({ at: this.now(), ...args }));
+  /** Gives the event, for whoever follows the finger to say it was a swipe; null while paused. */
+  recordTap(args: {
+    xNorm: number | null;
+    yNorm: number | null;
+    targetHint: string | null;
+  }): RecordedEvent | null {
+    if (this.paused) return null;
+    const tap = RecordedEvent.tap({ at: this.now(), ...args });
+    this.buffer.add(tap);
+    return tap;
   }
 
   recordNavigation(args: { action: string; fromRoute: string | null; toRoute: string }): void {
@@ -308,8 +323,8 @@ export class NabrilaRuntime {
       RecordedEvent.log({
         at: this.now(),
         level,
-        message: clip(redactText(message), MAX_LOG_MESSAGE),
-        stackTrace: stackTrace === undefined ? null : redactText(stackTrace),
+        message: redactHead(message, MAX_LOG_MESSAGE),
+        stackTrace: stackTrace === undefined ? null : redactHead(stackTrace, MAX_STACK_TRACE),
       })
     );
   }
@@ -340,8 +355,28 @@ export class NabrilaRuntime {
               : null,
         })
       );
+      this.deps.replayControl?.answered?.();
     } catch (error) {
       this.deps.log(`could not record an HTTP call: ${String(error)}`);
+    }
+  }
+
+  /** The requests that somebody is still waiting for `now`, for a report to tell them. */
+  unanswered(now: number): RecordedEvent[] {
+    try {
+      return this.onTheWay.waiting(now).map(({ call, status }) =>
+        RecordedEvent.http({
+          at: now,
+          method: call.method,
+          sanitizedUrl: sanitizeUrl(call.url),
+          statusCode: status,
+          durationMs: now - call.at,
+          pending: true,
+        })
+      );
+    } catch (error) {
+      this.deps.log(`could not tell the calls on their way: ${String(error)}`);
+      return [];
     }
   }
 }

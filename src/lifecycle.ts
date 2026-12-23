@@ -24,7 +24,8 @@ import { subscribeShake } from './shake.ts';
 import { flowCapabilities } from './flow/capabilities.ts';
 import { loadNative } from './native.ts';
 import { createNativePorts } from './native-ports.ts';
-import { nativeViewMark } from './native-view-mark.ts';
+import type { Spec } from './NativeNabrila.ts';
+import { NO_MARK, nativeViewMark } from './native-view-mark.ts';
 import { nativeReplayOptions } from './replay-options.ts';
 import { NabrilaRuntime } from './runtime.ts';
 import type { NabrilaOptions } from './types.ts';
@@ -38,14 +39,6 @@ export function isAllowedEndpoint(endpoint: string, dev: boolean = __DEV__): boo
   const url = parseUrl(endpoint);
   if (!url) return false;
   return url.scheme === 'https' || (dev && url.scheme === 'http' && LOCAL_HOSTS.has(url.host));
-}
-
-/** Time that never jumps when the phone's clock is changed, so a tap and its frame stay in order. */
-function monotonicClock(): () => number {
-  const perf = (globalThis as { performance?: { now(): number } }).performance;
-  const base = Date.now();
-  const start = perf?.now();
-  return () => (perf && start !== undefined ? base + (perf.now() - start) : Date.now());
 }
 
 /** Calls into the native module and lets a missing or failing method pass: never breaks the app. */
@@ -167,7 +160,7 @@ function startSdk(options: NabrilaOptions): void {
       replay: replayOptions,
       keepKeyOnDevice: options.keepKeyOnDevice ?? false,
       captureBodies: typeof network === 'object' && network.captureBodies === true,
-      now: monotonicClock(),
+      now: Date.now,
       scheduler: {
         set: (run, ms) => setTimeout(guarded(run), ms),
         clear: (h) => clearTimeout(h as number),
@@ -180,18 +173,18 @@ function startSdk(options: NabrilaOptions): void {
             // An older native build may lack them: the SDK then records no replay.
             start: () => tryNative(() => native.startReplay(replay)),
             stop: () => tryNative(() => native.stopReplay()),
+            // An older native build may lack it: what the network answered is then seen a bit later.
+            answered: () => tryNative(() => native.replayAnswered?.()),
           }
         : undefined,
     });
     for (const [key, value] of Object.entries(options.context ?? {}))
       runtime.setContext(key, value);
-    // An older native build may lack it: maps, web views and video are then not marked.
-    tryNative(() => native.setNativeViewMark(...nativeViewMark()));
     NabrilaRuntime.set(runtime);
     session().onTrip = shutdown;
     const unhookNetwork = hook(runtime, network !== false);
     session().teardown.push(() => tryNative(() => native.stopReplay()));
-    begin(runtime, unhookNetwork);
+    begin(runtime, native, unhookNetwork);
   } catch (error) {
     dev(`could not start: ${String(error)}`);
     reportInternalError(error);
@@ -205,7 +198,7 @@ function startSdk(options: NabrilaOptions): void {
  * this run, without deleting the reports waiting on the phone; `network: false` takes the
  * `XMLHttpRequest` patch off.
  */
-function begin(runtime: NabrilaRuntime, unhookNetwork: () => void): void {
+function begin(runtime: NabrilaRuntime, native: Spec, unhookNetwork: () => void): void {
   void guardAsync(async () => {
     const sdk = await runtime.config.saved();
     if (NabrilaRuntime.current !== runtime) return;
@@ -222,6 +215,10 @@ function begin(runtime: NabrilaRuntime, unhookNetwork: () => void): void {
       return;
     }
     if (!sdk.network) unhookNetwork();
+    // From here on the native side follows what has to be hidden, and until it is told that there is
+    // no mark. An older native build may lack it: maps, web views and video are then not marked.
+    tryNative(() => native.setNativeViewMark(...nativeViewMark()));
+    session().teardown.push(() => tryNative(() => native.setNativeViewMark(...NO_MARK)));
     const cancel = deferral(() => {
       if (NabrilaRuntime.current === runtime) guard(() => runtime.start(), undefined);
     });
@@ -244,6 +241,7 @@ function hook(runtime: NabrilaRuntime, watchNetwork: boolean): () => void {
     const network: XhrHookOptions = {
       now: () => runtime.now(),
       session: () => runtime.session,
+      onTheWay: runtime.onTheWay,
       captureBodies: runtime.deps.captureBodies,
       ignore: (url) =>
         isIgnoredUrl(url, {

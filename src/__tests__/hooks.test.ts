@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { formatArgs, installConsoleHook } from '../hooks/console';
 import { installErrorHook } from '../hooks/errors';
+import { CallsOnTheWay } from '../hooks/waiting';
 import { installXhrHook, utf8Length, type HttpCall } from '../hooks/xhr';
 
 const fakeConsole = () =>
@@ -146,6 +147,10 @@ class FakeXhr {
   getAllResponseHeaders() {
     return this.headers;
   }
+  contentType: string | null = null;
+  getResponseHeader(_name: string) {
+    return this.contentType;
+  }
   finish(status: number) {
     this.status = status;
     for (const listener of this.listeners) listener();
@@ -243,6 +248,88 @@ describe('XMLHttpRequest hook', () => {
     down.open('GET', 'https://api.test/');
     expect(() => down.send()).toThrow('network down');
     failing();
+  });
+
+  describe('while a call is on its way', () => {
+    let clock = 0;
+    const onTheWay = new CallsOnTheWay();
+    const watching = (record: (call: HttpCall) => void = jest.fn()) =>
+      installXhrHook(
+        { record, onTheWay, now: () => clock, session: () => 3, captureBodies: false },
+        FakeXhr
+      );
+    /** What a report opened now would tell. */
+    const told = () =>
+      onTheWay
+        .waiting(clock)
+        .map(({ call, status }) => [call.method, call.url, clock - call.at, status]);
+    const send = (url: string) => {
+      const xhr = new FakeXhr();
+      xhr.open('get', url);
+      xhr.send();
+      return xhr;
+    };
+    beforeEach(() => {
+      clock = 0;
+      onTheWay.clear();
+    });
+
+    it('is told once somebody has waited for it, and no longer when it ends', () => {
+      const undo = watching();
+      const stuck = send('https://api.test/orders');
+      const quick = send('https://api.test/me');
+      clock = 200;
+      quick.finish(200);
+      expect(told()).toEqual([]);
+      clock = 9000;
+      expect(told()).toEqual([['GET', 'https://api.test/orders', 9000, null]]);
+      // Its headers came, and the rest of the body has not.
+      stuck.status = 200;
+      expect(told()).toEqual([['GET', 'https://api.test/orders', 9000, 200]]);
+      stuck.finish(200);
+      expect(told()).toEqual([]);
+      undo();
+    });
+
+    it('never waits for a call that did not go out or was opened again', () => {
+      class Down extends FakeXhr {
+        override send(): string {
+          throw new Error('network down');
+        }
+      }
+      const undoDown = installXhrHook(
+        { record: jest.fn(), onTheWay, now: () => clock, session: () => 0, captureBodies: false },
+        Down
+      );
+      const down = new Down();
+      down.open('GET', 'https://api.test/down');
+      expect(() => down.send()).toThrow('network down');
+      undoDown();
+      const undo = watching();
+      const xhr = send('https://api.test/first');
+      xhr.open('GET', 'https://api.test/second');
+      xhr.send();
+      clock = 2000;
+      expect(told()).toEqual([['GET', 'https://api.test/second', 2000, null]]);
+      undo();
+    });
+
+    it('leaves out the channels an app keeps open, and never piles up', () => {
+      const undo = watching();
+      send('https://api.test/forever');
+      clock = 5 * 60_000 + 1;
+      const events = send('https://api.test/events');
+      events.status = 200;
+      events.contentType = 'text/event-stream; charset=utf-8';
+      clock += 2000;
+      expect(told()).toEqual([]);
+      for (let i = 0; i < 200; i++) send(`https://api.test/${i}`);
+      clock += 2000;
+      expect(told().map(([, url]) => url)).toEqual(
+        Array.from({ length: 10 }, (_, i) => `https://api.test/${190 + i}`)
+      );
+      undo();
+    });
   });
 
   it('counts UTF-8 bytes', () => {

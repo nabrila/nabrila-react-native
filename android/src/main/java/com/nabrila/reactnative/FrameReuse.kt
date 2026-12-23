@@ -52,14 +52,19 @@ internal class PixelScratch {
  * (said on the capture thread) and how long the main thread spent starting it (said when the start
  * returns). Either can come first.
  */
-internal class MainCost(private val report: (Long) -> Unit) {
-  private var ms = -1L
+internal class MainCost(private val report: (Double) -> Unit) {
+  private var ms = -1.0
   private var worked = false
   private var done = false
 
-  @Synchronized fun measured(ms: Long) {
+  @Synchronized fun measured(ms: Double) {
     this.ms = ms
     fire()
+  }
+
+  /** More of the main thread's time, spent after [measured] and before [succeeded]. */
+  @Synchronized fun add(more: Double) {
+    ms += more
   }
 
   @Synchronized fun succeeded() {

@@ -1,12 +1,17 @@
 package com.nabrila.reactnative
 
+import android.os.Handler
+import android.os.Looper
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.UiThreadUtil
 import com.nabrila.core.DeviceSignals
 import com.nabrila.core.OutboxFiles
+import com.nabrila.core.PaceStore
+import com.nabrila.core.PhoneClass
 import com.nabrila.core.ShakeDetector
 import com.nabrila.core.TextStore
 import com.nabrila.core.VideoEncoder
@@ -28,12 +33,28 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
   private val recorder = ReplayRecorder(
     capture, { reactApplicationContext.currentActivity }, pool,
     signals = DeviceSignals(reactContext)::read,
+    phone = { PhoneClass.read(reactContext) },
+    paces = PaceStore(store),
   )
   @Volatile private var replayVideoQuality = 0.5
   private val videoEncoder = VideoEncoder(reactContext.cacheDir)
   private val taker = ReplayTaker(recorder, attachments, videoEncoder) { replayVideoQuality }
+  /** The activity in front can be another one each time: it is the one to look at. Main thread. */
+  private val front = object : LifecycleEventListener {
+    override fun onHostResume() {
+      // Without a mark the SDK is off, and then nothing is looked at.
+      if (capture.nativeMark == null) return
+      capture.watch(reactApplicationContext.currentActivity)
+      recorder.attach()
+    }
+
+    override fun onHostPause() = recorder.detach()
+
+    override fun onHostDestroy() = Unit
+  }
 
   init {
+    reactContext.addLifecycleEventListener(front)
     // Leftovers of a process killed mid-write/mid-encode, and captures nobody can ask for any more.
     pool.execute {
       try {
@@ -49,6 +70,7 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
 
   override fun invalidate() {
     stopShake()
+    reactApplicationContext.removeLifecycleEventListener(front)
     UiThreadUtil.runOnUiThread { recorder.stop() }
     taker.shutdown()
     pool.shutdown()
@@ -84,31 +106,29 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
 
   override fun captureScreen(options: ReadableMap, promise: Promise) {
     val maxSide = options.getDouble("maxSide").toInt()
-    UiThreadUtil.runOnUiThread {
-      capture.start(reactApplicationContext.currentActivity, maxSide) { bitmap, error ->
-        if (bitmap == null) return@start promise.fail(error ?: NativeFailure(NativeFailure.CAPTURE_FAILED, null), NativeFailure.CAPTURE_FAILED)
-        // Runs on the capture thread (the masks are already painted); the PNG is written on the pool.
-        try {
-          pool.execute {
-            try {
-              val shot = capture.save(bitmap)
-              settle(
-                promise,
-                Arguments.createMap().apply {
-                  putString("ref", shot.ref)
-                  putDouble("bytes", shot.bytes.toDouble())
-                  putDouble("width", shot.width.toDouble())
-                  putDouble("height", shot.height.toDouble())
-                }
-              )
-            } catch (e: Throwable) {
-              promise.fail(e, NativeFailure.CAPTURE_FAILED)
-            }
+    capture.startSettled(Handler(Looper.getMainLooper()), { reactApplicationContext.currentActivity }, maxSide) { bitmap, error ->
+      if (bitmap == null) return@startSettled promise.fail(error ?: NativeFailure(NativeFailure.CAPTURE_FAILED, null), NativeFailure.CAPTURE_FAILED)
+      // Runs on the capture thread (the masks are already painted); the PNG is written on the pool.
+      try {
+        pool.execute {
+          try {
+            val shot = capture.save(bitmap)
+            settle(
+              promise,
+              Arguments.createMap().apply {
+                putString("ref", shot.ref)
+                putDouble("bytes", shot.bytes.toDouble())
+                putDouble("width", shot.width.toDouble())
+                putDouble("height", shot.height.toDouble())
+              }
+            )
+          } catch (e: Throwable) {
+            promise.fail(e, NativeFailure.CAPTURE_FAILED)
           }
-        } catch (e: Throwable) {
-          bitmap.recycle()
-          promise.fail(e, NativeFailure.CAPTURE_FAILED)
         }
+      } catch (e: Throwable) {
+        bitmap.recycle()
+        promise.fail(e, NativeFailure.CAPTURE_FAILED)
       }
     }
   }
@@ -121,12 +141,17 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
         putString("ref", taken?.ref.orEmpty())
         putDouble("bytes", (taken?.bytes ?: 0L).toDouble())
         putString("metaJson", taken?.metaJson.orEmpty())
+        putDouble("originMs", (taken?.originMs ?: 0L).toDouble())
       }
     }
 
-  // The mark is read on the main thread, when a picture is taken.
+  // Sent when the SDK starts: from then on, what has to be hidden is followed. Without a text it is off,
+  // and nothing is looked at. The mark is read on the main thread, when a picture is taken.
   override fun setNativeViewMark(veil: Double, edge: Double, label: Double, labelBackground: Double, text: String) {
-    capture.nativeMark = NativeViewMark(veil.toLong().toInt(), edge.toLong().toInt(), label.toLong().toInt(), labelBackground.toLong().toInt(), text)
+    val mark = NativeViewMark(veil.toLong().toInt(), edge.toLong().toInt(), label.toLong().toInt(), labelBackground.toLong().toInt(), text)
+      .takeIf { text.isNotEmpty() }
+    capture.nativeMark = mark
+    UiThreadUtil.runOnUiThread { if (mark == null) capture.unwatch() else capture.watch(reactApplicationContext.currentActivity) }
   }
 
   override fun releaseAttachment(ref: String, promise: Promise) =
@@ -163,6 +188,10 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
 
   override fun stopReplay() {
     UiThreadUtil.runOnUiThread { recorder.stop() }
+  }
+
+  override fun replayAnswered() {
+    UiThreadUtil.runOnUiThread { recorder.answered() }
   }
 
   override fun sealToOutbox(request: ReadableMap, promise: Promise) {
@@ -256,8 +285,8 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
     return ReplayConfig(
       frameIntervalMs = number("frameIntervalMs", 1000.0).toLong().coerceAtLeast(100),
       maxFrames = number("maxFrames", 120.0).toInt().coerceAtLeast(2),
-      maxMemoryBytes = number("maxMemoryBytes", 4_000_000.0).toInt().coerceAtLeast(200_000),
-      maxSide = number("maxSide", 960.0).toInt().coerceAtLeast(240),
+      maxMemoryBytes = number("maxMemoryBytes", 6_000_000.0).toInt().coerceAtLeast(200_000),
+      maxSide = number("maxSide", 1440.0).toInt().coerceAtLeast(240),
       imageQuality = number("imageQuality", 45.0).toInt().coerceIn(10, 100),
       videoQuality = replayVideoQuality,
       maskAllText = options.hasKey("maskAllText") && options.getBoolean("maskAllText"),

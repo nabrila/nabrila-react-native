@@ -6,6 +6,7 @@ export {
   REDACTED,
   isSensitiveName,
   isTextContentType,
+  redactHead,
   redactText,
   sanitizeBody,
   sanitizeHeaders,
@@ -15,7 +16,9 @@ export {
   EventBuffer,
   MAX_EVENTS,
   MAX_LOG_MESSAGE,
+  MAX_STACK_TRACE,
   RecordedEvent,
+  swipeWay,
   routeName,
   type LogLevel,
 } from './events.ts';

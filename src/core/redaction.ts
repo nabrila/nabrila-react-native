@@ -13,6 +13,12 @@ const MAX_BODY_PREVIEW = 8000;
 const MAX_PARSED_BODY = 200_000;
 const MAX_HEADERS = 50;
 const MAX_HEADER_VALUE = 1000;
+/** How far past what is kept a long text is still read, so a secret at the edge is seen whole. */
+const CUT_MARGIN = 4096;
+/** A cut body must give this much past the preview before its first characters can be trusted. */
+const CUT_SLACK = 1000;
+const MAX_CACHED_NAMES = 256;
+const MAX_CACHED_NAME_LENGTH = 64;
 
 const SENSITIVE_PARTS_RE =
   /authorization|cookie|token|password|passwd|passcode|secret|api_key|api-key|apikey|private_key|private-key|privatekey|access_key|access-key|accesskey|session|credential|signature|jwt|bearer|csrf|xsrf|x-auth/i;
@@ -29,8 +35,22 @@ const SENSITIVE_QUERY_NAMES = new Set(['code', 'key']);
 /** Headers whose value is a URL: they are cleaned like one, not dropped. */
 const URL_HEADERS = new Set(['location', 'content-location', 'referer']);
 
+/** The same header and key names come back on every call. */
+const judged = new Map<string, boolean>();
+
 /** True for names like `Authorization`, `access_token`, `x-api-key`, `JSESSIONID` or `cvv`. */
 export function isSensitiveName(name: string): boolean {
+  if (name.length > MAX_CACHED_NAME_LENGTH) return judgeName(name);
+  let sensitive = judged.get(name);
+  if (sensitive === undefined) {
+    sensitive = judgeName(name);
+    if (judged.size >= MAX_CACHED_NAMES) judged.clear();
+    judged.set(name, sensitive);
+  }
+  return sensitive;
+}
+
+function judgeName(name: string): boolean {
   if (SENSITIVE_PARTS_RE.test(name)) return true;
   const n = name.length;
   let i = 0;
@@ -166,6 +186,8 @@ export function sanitizeHeaders(
   return out;
 }
 
+const COOKIE = /cookie/i;
+
 const AUTH_SCHEME = /\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]{8,}=*/gi;
 const AUTH_HINT = /(?:bearer|basic)\s/i;
 const JWT = /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*)+/g;
@@ -188,25 +210,78 @@ const isBareStop = (c: number): boolean =>
   c === 0x7d /* } */ ||
   c === 0x5d; /* ] */
 
-function scanQuotedEnd(text: string, start: number, quote: number): number {
-  let j = start + 1;
-  while (j < text.length) {
-    const c = text.charCodeAt(j);
-    if (c === 0x5c /* \ */) {
-      j += 2;
-      continue;
-    }
-    if (c === quote) return j;
-    j++;
+const isQuote = (c: number): boolean => c === 0x22 /* " */ || c === 0x27; /* ' */
+const isOpener = (c: number): boolean => c === 0x5b /* [ */ || c === 0x7b; /* { */
+
+/** Characters no JWT, email or credential holds: a text can be cut after one of them. */
+const isCutPoint = (c: number): boolean => isBareStop(c) || isQuote(c);
+
+/**
+ * How many strings deep the quote at `at` is, in JSON kept as text in other JSON: `"` is 0, `\"` is 1
+ * and `\\\"` is 2. An escaped backslash before it does not count.
+ */
+function depthOf(text: string, at: number, from: number): number {
+  let run = 0;
+  while (at - run > from && text.charCodeAt(at - run - 1) === 0x5c /* \ */) run++;
+  let depth = 0;
+  while (run % 2 === 1) {
+    depth++;
+    run >>= 1;
+  }
+  return depth;
+}
+
+/** Where the value with no quotes that begins at `start` ends. */
+function scanBareEnd(text: string, start: number): number {
+  let j = start;
+  while (j < text.length && !isCutPoint(text.charCodeAt(j))) j++;
+  return j;
+}
+
+/** Where the quote at `at`, `depth` strings deep, begins: at the backslashes that make it so. */
+const openingOf = (at: number, depth: number): number => at - (2 ** depth - 1);
+
+/**
+ * Where the string that opens with the quote at `start` ends, after its closing one, or -1. When it was
+ * cut, the string around it ends first: then right before that.
+ */
+function scanQuotedEnd(text: string, start: number, depth: number): number {
+  const quote = text.charAt(start);
+  for (let j = text.indexOf(quote, start + 1); j >= 0; j = text.indexOf(quote, j + 1)) {
+    const at = depthOf(text, j, start + 1);
+    if (at === depth) return j + 1;
+    if (at < depth) return openingOf(j, at);
   }
   return -1;
 }
 
 /**
- * Linear O(N) equivalent of matching `(["']?)([A-Za-z0-9_.-]{2,64})\1(\s*[:=]\s*)<value>`
- * anchored on `:` and `=`. Returns `text` untouched with zero allocations when nothing changes.
+ * Where the list or object that opens at `start` ends. When it was cut, right before the string around
+ * it ends (`depth` strings deep), or the end of the text.
  */
-function redactPairs(text: string): string {
+function scanNestedEnd(text: string, start: number, depth: number): number {
+  let open = 0;
+  for (let j = start; j < text.length; j++) {
+    const c = text.charCodeAt(j);
+    if (isQuote(c)) {
+      const at = depthOf(text, j, start);
+      if (at < depth) return openingOf(j, at);
+      const end = scanQuotedEnd(text, j, at);
+      if (end < 0) return text.length;
+      j = end - 1;
+    } else if (isOpener(c)) open++;
+    else if ((c === 0x5d /* ] */ || c === 0x7d) /* } */ && --open === 0) return j + 1;
+  }
+  return text.length;
+}
+
+/**
+ * Linear O(N) redaction of the values in `name=value`, `name: value` and `"name": "value"`, anchored on
+ * `:` and `=`. What the value of any other name holds is read too: a URL, or JSON kept as text. Returns
+ * `text` untouched with zero allocations when nothing changes. With `truncated`, a sensitive value whose
+ * closing quote was cut off is redacted to the end.
+ */
+function redactPairs(text: string, truncated: boolean): string {
   const n = text.length;
   let cursor = 0;
   let outStart = 0;
@@ -222,78 +297,67 @@ function redactPairs(text: string): string {
 
     let nameEnd = sep;
     while (nameEnd > cursor && isPairWs(text.charCodeAt(nameEnd - 1))) nameEnd--;
-    if (nameEnd <= cursor) {
-      cursor = sep + 1;
-      continue;
+    const quote = nameEnd > cursor ? text.charCodeAt(nameEnd - 1) : 0;
+    let depth = 0;
+    if (isQuote(quote)) {
+      nameEnd--;
+      depth = depthOf(text, nameEnd, cursor);
+      nameEnd = openingOf(nameEnd, depth);
     }
-
     let nameStart = nameEnd;
-    let nameEndIdx = nameEnd;
-    const maybeQuote = text.charCodeAt(nameEnd - 1);
-    if (maybeQuote === 0x22 /* " */ || maybeQuote === 0x27 /* ' */) {
-      nameEndIdx = nameEnd - 1;
-      let p = nameEndIdx;
-      while (p > cursor && nameEndIdx - p < 64 && isNameChar(text.charCodeAt(p - 1))) p--;
-      const len = nameEndIdx - p;
-      if (len < 2 || p <= cursor || text.charCodeAt(p - 1) !== maybeQuote) {
-        cursor = sep + 1;
-        continue;
-      }
-      nameStart = p;
-    } else {
-      let p = nameEnd;
-      while (p > cursor && nameEnd - p < 64 && isNameChar(text.charCodeAt(p - 1))) p--;
-      if (nameEnd - p < 2) {
-        cursor = sep + 1;
-        continue;
-      }
-      nameStart = p;
-    }
+    while (
+      nameStart > cursor &&
+      nameEnd - nameStart < 64 &&
+      isNameChar(text.charCodeAt(nameStart - 1))
+    )
+      nameStart--;
+    const opened =
+      !isQuote(quote) || (nameStart > cursor && text.charCodeAt(nameStart - 1) === quote);
+    cursor = sep + 1;
+    if (nameEnd - nameStart < 2 || !opened || !isSensitiveName(text.slice(nameStart, nameEnd)))
+      continue;
 
-    let valStart = sep + 1;
+    let valStart = cursor;
     while (valStart < n && isPairWs(text.charCodeAt(valStart))) valStart++;
     if (valStart >= n) break;
-
-    const first = text.charCodeAt(valStart);
-    let valEnd = -1;
-    let wrap = '';
-    if (first === 0x22 /* " */ || first === 0x27 /* ' */) {
-      wrap = first === 0x22 ? '"' : "'";
-      const end = scanQuotedEnd(text, valStart, first);
-      if (end >= 0) {
-        valEnd = end + 1;
-      } else {
-        let p = valStart + 1;
-        while (p < n && !isBareStop(text.charCodeAt(p))) p++;
-        if (p > valStart + 1) valEnd = p;
-      }
-    } else if (text.startsWith(REDACTED, valStart)) {
-      valEnd = valStart + REDACTED.length;
-    } else {
-      let p = valStart;
-      while (p < n) {
-        const c = text.charCodeAt(p);
-        if (isBareStop(c) || c === 0x22 || c === 0x27) break;
-        p++;
-      }
-      if (p > valStart) valEnd = p;
-    }
-
-    if (valEnd < 0) {
-      cursor = sep + 1;
+    if (text.startsWith(REDACTED, valStart)) {
+      cursor = valStart + REDACTED.length;
       continue;
     }
 
-    if (isSensitiveName(text.slice(nameStart, nameEndIdx))) {
-      if (
-        wrap !== '' ||
-        !text.startsWith(REDACTED, valStart) ||
-        valEnd !== valStart + REDACTED.length
+    let open = valStart;
+    while (open < n && text.charCodeAt(open) === 0x5c /* \ */) open++;
+    let valEnd: number;
+    let wrap = '';
+    if (isQuote(text.charCodeAt(open))) {
+      wrap = text.slice(valStart, open + 1);
+      valEnd = scanQuotedEnd(text, open, depthOf(text, open, valStart));
+      if (valEnd < 0 && truncated) valEnd = n;
+      else if (valEnd < 0) {
+        valEnd = open + 1;
+        while (valEnd < n && !isBareStop(text.charCodeAt(valEnd))) valEnd++;
+      }
+    } else if (isOpener(text.charCodeAt(valStart))) {
+      valEnd = scanNestedEnd(text, valStart, depth);
+    } else {
+      valEnd = scanBareEnd(text, valStart);
+      // One cookie after another: `Cookie: theme=dark; sid=abc`.
+      while (
+        text.charCodeAt(valEnd) === 0x3b /* ; */ &&
+        COOKIE.test(text.slice(nameStart, nameEnd))
       ) {
-        out += text.slice(outStart, valStart) + wrap + REDACTED + wrap;
-        outStart = valEnd;
+        do valEnd++;
+        while (isPairWs(text.charCodeAt(valEnd)));
+        valEnd = scanBareEnd(text, valEnd);
+      }
+      // The backslashes before a quote are of that quote.
+      if (isQuote(text.charCodeAt(valEnd))) {
+        valEnd = Math.max(valStart, openingOf(valEnd, depthOf(text, valEnd, valStart)));
       }
     }
+    if (valEnd <= valStart + wrap.length) continue;
+    out += text.slice(outStart, valStart) + wrap + REDACTED + wrap;
+    outStart = valEnd;
     cursor = valEnd;
   }
   if (outStart === 0) return text;
@@ -306,15 +370,39 @@ function redactPairs(text: string): string {
  * whose name is sensitive.
  */
 export function redactText(text: string): string {
+  return redact(text, false);
+}
+
+function redact(text: string, truncated: boolean): string {
   if (text === '') return text;
   let out = text;
   if (out.length >= 14 && AUTH_HINT.test(out)) {
     out = out.replace(AUTH_SCHEME, (_all, scheme: string) => `${scheme} ${REDACTED}`);
   }
   if (out.includes('eyJ')) out = out.replace(JWT, REDACTED);
-  if (out.includes(':') || out.includes('=')) out = redactPairs(out);
+  if (out.includes(':') || out.includes('=')) out = redactPairs(out, truncated);
   if (out.includes('@')) out = out.replace(EMAIL, REDACTED);
   return out;
+}
+
+/** The end of the longest head of `text` within `limit` that does not split a token. */
+function safeCut(text: string, limit: number, form = false): number {
+  for (let i = limit - 1; i >= 0; i--) {
+    const c = text.charCodeAt(i);
+    if (form ? c === 0x26 /* & */ : isCutPoint(c)) return i + 1;
+  }
+  return 0;
+}
+
+/**
+ * The first `max` characters of `redactText(text)`, reading only a little more than that. What
+ * follows the last safe place to cut is never shown: it may be half of a secret.
+ */
+export function redactHead(text: string, max: number): string {
+  const limit = max + CUT_MARGIN;
+  if (text.length <= limit) return clip(redactText(text), max);
+  const head = text.slice(0, safeCut(text, limit));
+  return clip(redact(head, true) + REDACTED, max);
 }
 
 const isJsonWs = (c: number): boolean => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
@@ -419,17 +507,56 @@ function redactJsonPairs(text: string): string {
 
 const looksLikeForm = (text: string): boolean => text.includes('=') && !/\s/.test(text);
 
-function redactJson(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(redactJson);
-  if (typeof value === 'string') return redactText(value);
-  if (typeof value === 'object' && value !== null) {
-    const out: Record<string, unknown> = {};
-    for (const [key, child] of Object.entries(value)) {
-      setOwn(out, key, isSensitiveName(key) ? REDACTED : redactJson(child));
-    }
-    return out;
+/**
+ * The first `MAX_BODY_PREVIEW` characters of the redacted JSON, as `JSON.stringify` writes it,
+ * without walking or redacting what would be cut off anyway.
+ */
+function redactedJson(root: unknown): string {
+  let out = '';
+  const write = (value: unknown): void => {
+    if (typeof value === 'string') out += JSON.stringify(redactText(value));
+    else if (Array.isArray(value)) {
+      out += '[';
+      for (let i = 0; i < value.length && out.length <= MAX_BODY_PREVIEW; i++) {
+        if (i > 0) out += ',';
+        write(value[i]);
+      }
+      out += ']';
+    } else if (typeof value === 'object' && value !== null) {
+      out += '{';
+      let comma = '';
+      for (const key of Object.keys(value)) {
+        if (out.length > MAX_BODY_PREVIEW) break;
+        out += `${comma}${JSON.stringify(key)}:`;
+        comma = ',';
+        if (isSensitiveName(key)) out += JSON.stringify(REDACTED);
+        else write((value as Record<string, unknown>)[key]);
+      }
+      out += '}';
+    } else out += JSON.stringify(value);
+  };
+  write(root);
+  return out;
+}
+
+type BodyShape = 'json' | 'form' | 'text';
+
+function redactShape(text: string, shape: BodyShape, truncated: boolean): string {
+  if (shape === 'json') return redact(redactJsonPairs(text), truncated);
+  if (shape === 'text') return redact(text, truncated);
+  const pairs = text.split('&').map((pair) => redactPair(pair, false));
+  return redact(pairs.join('&'), truncated);
+}
+
+/** Cleans as much of a long body as the preview needs, more when redaction leaves it short. */
+function redactedHead(text: string, shape: BodyShape, clipped: boolean): string {
+  for (let size = MAX_BODY_PREVIEW + CUT_MARGIN; size < text.length; size *= 2) {
+    const end = safeCut(text, size, shape === 'form');
+    if (end < MAX_BODY_PREVIEW) continue;
+    const out = redactShape(text.slice(0, end), shape, true);
+    if (out.length >= MAX_BODY_PREVIEW + CUT_SLACK) return out;
   }
-  return value;
+  return redactShape(text, shape, clipped);
 }
 
 /**
@@ -440,24 +567,18 @@ function redactJson(value: unknown): unknown {
 export function sanitizeBody(body: string | null | undefined): string | null {
   if (body === null || body === undefined || body === '') return null;
   const text = clip(body, MAX_PARSED_BODY);
+  const first = text.trimStart();
+  const jsonLike = first.startsWith('{') || first.startsWith('[');
   let result: string;
   try {
-    result = JSON.stringify(redactJson(JSON.parse(text)));
+    // An object or array that does not end as one cannot parse: not worth trying on a long body.
+    if (jsonLike && !/[}\]]$/.test(text.trimEnd())) throw new SyntaxError('cut JSON');
+    result = redactedJson(JSON.parse(text));
   } catch {
-    const first = text.trimStart();
-    const jsonLike = first.startsWith('{') || first.startsWith('[');
     // JSON cut at the preview limit does not parse: its pairs are still cleaned, and every
     // fallback goes through `redactText` last.
-    result = jsonLike
-      ? redactText(redactJsonPairs(text))
-      : looksLikeForm(text)
-        ? redactText(
-            text
-              .split('&')
-              .map((pair) => redactPair(pair, false))
-              .join('&')
-          )
-        : redactText(text);
+    const shape = jsonLike ? 'json' : looksLikeForm(text) ? 'form' : 'text';
+    result = redactedHead(text, shape, text.length < body.length);
   }
   return clip(result, MAX_BODY_PREVIEW);
 }

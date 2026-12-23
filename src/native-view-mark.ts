@@ -8,11 +8,16 @@ export function argbOf(hex: string): number {
   return parseInt(alpha + rgb, 16);
 }
 
+type Mark = [veil: number, edge: number, label: number, labelBackground: number, text: string];
+
+/** Tells the native side that the SDK is off: it stops looking at the app. */
+export const NO_MARK: Mark = [0, 0, 0, 0, ''];
+
 /**
  * What the native capture paints over maps, web views and video players (the same veil, edge and
  * label as the Flutter SDK, from the shared tokens), in the order of `setNativeViewMark`.
  */
-export function nativeViewMark(language?: string): [number, number, number, number, string] {
+export function nativeViewMark(language?: string): Mark {
   const { veil, edge, label, labelBackground } = tokens.nativeView;
   return [
     argbOf(veil),

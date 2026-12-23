@@ -1,5 +1,6 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import { fakeNative, makeRuntime } from '../__mocks__/fixtures';
+import { EventBuffer, RecordedEvent } from '../core/index.ts';
 import { createNativePorts } from '../native-ports';
 import { nativeReplayOptions } from '../replay-options';
 
@@ -8,8 +9,8 @@ describe('nativeReplayOptions', () => {
     expect(nativeReplayOptions({})).toEqual({
       frameIntervalMs: 1000,
       maxFrames: 120,
-      maxMemoryBytes: 4_000_000,
-      maxSide: 960,
+      maxMemoryBytes: 6_000_000,
+      maxSide: 1440,
       imageQuality: 45,
       videoQuality: 0.5,
       maskAllText: false,
@@ -51,16 +52,39 @@ describe('the replay port', () => {
     expect(take).toHaveBeenLastCalledWith(5000, 0);
   });
 
+  it('counts the events from the whole millisecond its pictures count from', async () => {
+    // The clock of the events has fractions of a millisecond, and the one of the pictures does not.
+    const events = new EventBuffer();
+    events.add(RecordedEvent.log({ at: 1000.7, level: 'info', message: 'hi', stackTrace: null }));
+    const { native } = fakeNative({
+      takeReplay: jest.fn(async (_budget: number, firstEvent: number) => ({
+        ref: 'replay-1.mp4',
+        bytes: 900,
+        metaJson: '{"format":"mp4","frames":[]}',
+        originMs: Math.trunc(firstEvent),
+      })),
+    });
+    const port = createNativePorts(native, Date.now, () => events.origin).replay;
+    const taken = await port.take(5000);
+    expect(taken?.originMs).toBe(1000);
+    expect(events.toJson(taken?.originMs)[0]?.tMs).toBeCloseTo(0.7);
+  });
+
   it('returns the meta the native side packed, or nothing for an empty ref', async () => {
     const { native } = fakeNative({
       takeReplay: jest.fn(async () => ({
         ref: 'replay-1.mp4',
         bytes: 900,
-        metaJson: '{"format":"mp4","bytes":900,"width":540,"height":960,"frames":[]}',
+        metaJson:
+          '{"format":"mp4","bytes":900,"width":540,"height":960,"frames":[],"pace":[{"tMs":0,"ms":900,"why":"memory","paused":true}]}',
       })),
     });
     const taken = await createNativePorts(native).replay.take(5000);
-    expect(taken).toMatchObject({ ref: 'replay-1.mp4', bytes: 900, meta: { format: 'mp4' } });
+    expect(taken).toMatchObject({
+      ref: 'replay-1.mp4',
+      bytes: 900,
+      meta: { format: 'mp4', pace: [{ tMs: 0, ms: 900, why: 'memory', paused: true }] },
+    });
     const empty = fakeNative().native;
     expect(await createNativePorts(empty).replay.take(5000)).toBeNull();
   });
@@ -94,6 +118,35 @@ describe('the replay switch', () => {
     const runtime = makeRuntime(native, { replayControl, replay: null });
     runtime.start();
     expect(replayControl.start).not.toHaveBeenCalled();
+    runtime.dispose();
+  });
+
+  const answer = (runtime: ReturnType<typeof makeRuntime>) =>
+    runtime.recordHttp({
+      session: runtime.session,
+      method: 'POST',
+      url: 'https://api.test/pay',
+      statusCode: 402,
+      durationMs: 900,
+      reqBytes: null,
+      resBytes: null,
+      reqHeaders: {},
+      resHeaders: {},
+      reqBody: null,
+      resBody: null,
+    });
+
+  it('hears of every answer of the network, but not while a report is open', () => {
+    const { native } = fakeNative();
+    const replayControl = { start: jest.fn(), stop: jest.fn(), answered: jest.fn() };
+    const runtime = makeRuntime(native, { replayControl });
+    runtime.start();
+    answer(runtime);
+    answer(runtime);
+    expect(replayControl.answered).toHaveBeenCalledTimes(2);
+    runtime.paused = true;
+    answer(runtime);
+    expect(replayControl.answered).toHaveBeenCalledTimes(2);
     runtime.dispose();
   });
 });

@@ -80,6 +80,8 @@ export type ManifestInput = {
   /** `{ xNorm, yNorm, widget?, label?, source? }`, the element the person pointed at. */
   element?: Record<string, unknown> | null;
   context?: ReadonlyMap<string, string>;
+  /** Where the replay's `tMs` count from: the events count from there too. */
+  origin?: number | null;
 };
 
 export function buildManifest(input: ManifestInput): Record<string, unknown> {
@@ -116,6 +118,6 @@ export function buildManifest(input: ManifestInput): Record<string, unknown> {
       textScaleFactor: device.textScaleFactor,
       ...(device.locale === null ? {} : { locale: clip(device.locale, 20) }),
     },
-    events: input.events.toJson(),
+    events: input.events.toJson(input.origin),
   };
 }

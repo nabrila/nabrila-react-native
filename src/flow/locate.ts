@@ -19,16 +19,16 @@ const NEAR = 0.06;
  * Without one, only the position travels.
  */
 export function locate(spot: Point, events: EventBuffer): PointedElement {
-  const found = [...events.toJson()]
-    .reverse()
-    .find(
-      (event) =>
-        event.kind === 'tap' &&
-        typeof event.xNorm === 'number' &&
-        typeof event.yNorm === 'number' &&
-        typeof event.targetHint === 'string' &&
-        Math.hypot(event.xNorm - spot.x, event.yNorm - spot.y) <= NEAR
-    );
+  const found = [...events.toJson()].reverse().find(
+    (event) =>
+      event.kind === 'tap' &&
+      // What a swipe landed on has moved away since.
+      event.swipe == null &&
+      typeof event.xNorm === 'number' &&
+      typeof event.yNorm === 'number' &&
+      typeof event.targetHint === 'string' &&
+      Math.hypot(event.xNorm - spot.x, event.yNorm - spot.y) <= NEAR
+  );
   const hint = found?.targetHint;
   return {
     xNorm: spot.x,

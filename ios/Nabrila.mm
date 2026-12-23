@@ -92,6 +92,11 @@ static NabrilaNative *native(void)
   [native() stopReplay];
 }
 
+- (void)replayAnswered
+{
+  [native() replayAnswered];
+}
+
 - (void)attachmentUri:(NSString *)ref
               resolve:(RCTPromiseResolveBlock)resolve
                reject:(RCTPromiseRejectBlock)reject
@@ -231,6 +236,7 @@ static NabrilaNative *native(void)
 {
   [native() stopShake];
   [native() stopReplay];
+  [native() setNativeViewMark:0 edge:0 label:0 labelBackground:0 text:@""];
 }
 
 - (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:

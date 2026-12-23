@@ -26,6 +26,17 @@ class ReplayPackerTest {
   }
 
   @Test
+  fun aRepeatThatIsDroppedStillSaysThatNothingHadChanged() {
+    val buffer = ReplayBuffer(10, 10_000)
+    assertNull(buffer.lastAtMs)
+    buffer.add(frame(0, seed = 1))
+    assertFalse(buffer.add(frame(1000, seed = 1)))
+    assertEquals(1000L, buffer.lastAtMs)
+    buffer.clear()
+    assertNull(buffer.lastAtMs)
+  }
+
+  @Test
   fun bufferForgetsTheOldestPastTheFrameAndByteLimits() {
     val byCount = ReplayBuffer(3, 1_000_000)
     for (i in 0 until 5) byCount.add(frame(i * 1000L, seed = i))
@@ -107,7 +118,7 @@ class ReplayPackerTest {
   fun aFailingOrThrowingEncoderFallsBackToImages() {
     val frames = listOf(frame(0, seed = 1), frame(1000, seed = 2), frame(2000, seed = 3))
     for (encode in listOf<(List<ByteArray>, List<Int>, Int, Int) -> ByteArray?>({ _, _, _, _ -> null }, { _, _, _, _ -> error("hang") })) {
-      val packed = ReplayPacker.pack(frames, 0, 100_000, encode)!!
+      val packed = ReplayPacker.pack(frames, 0, 100_000, encode = encode)!!
       assertFalse(packed.isVideo)
       assertEquals(300, packed.blob.size)
       val meta = JSONObject(packed.metaJson)
@@ -124,7 +135,7 @@ class ReplayPackerTest {
   fun aVideoHeavierThanItsFramesIsNotSent() {
     val frames = listOf(frame(0, seed = 1), frame(1000, seed = 2))
     val heavy = { _: List<ByteArray>, _: List<Int>, _: Int, _: Int -> ByteArray(500) }
-    assertFalse(ReplayPacker.pack(frames, 0, 100_000, heavy)!!.isVideo)
+    assertFalse(ReplayPacker.pack(frames, 0, 100_000, encode = heavy)!!.isVideo)
   }
 
   @Test
@@ -139,21 +150,55 @@ class ReplayPackerTest {
     val frames2 = (0 until 3).map { frame(it * 1000L, 1000, seed = it) }
     val never = { _: List<ByteArray>, _: List<Int>, _: Int, _: Int -> ByteArray(5000) }
     // 3 frames: 5000 > 3000 bytes of frames, so it falls back; budget 2500 keeps the newest 2.
-    val images = ReplayPacker.pack(frames2, 0, 2500, never)!!
+    val images = ReplayPacker.pack(frames2, 0, 2500, encode = never)!!
     assertFalse(images.isVideo)
     assertEquals(2000, images.blob.size)
   }
 
   @Test
+  fun theMovementThePaceAndWhenAPictureChangedTravelInBothFormats() {
+    val known = ReplayFrame(2000, frame(2000, seed = 2).bytes, 540, 960, changedAtMs = 1700)
+    val frames = listOf(frame(1000, seed = 1), known)
+    val motion = """{"touches":[[0,1,2]]}"""
+    val pace = """[{"tMs":0,"ms":900,"why":"memory","paused":true}]"""
+    for (encode in listOf<(List<ByteArray>, List<Int>, Int, Int) -> ByteArray?>(goodVideo, { _, _, _, _ -> null })) {
+      val meta = JSONObject(ReplayPacker.pack(frames, 500, 100_000, motion, pace, encode)!!.metaJson)
+      val points = meta.getJSONArray("frames")
+      assertFalse(points.getJSONObject(0).has("cMs"))
+      assertEquals(1200, points.getJSONObject(1).getInt("cMs"))
+      assertEquals("[[0,1,2]]", meta.getJSONObject("motion").getJSONArray("touches").toString())
+      assertEquals("memory", meta.getJSONArray("pace").getJSONObject(0).getString("why"))
+      val still = JSONObject(ReplayPacker.pack(frames, 500, 100_000, encode = encode)!!.metaJson)
+      assertFalse(still.has("motion") || still.has("pace"))
+    }
+  }
+
+  @Test
+  fun aKeptRepeatSaysWhenItsOwnPictureChanged() {
+    val buffer = ReplayBuffer(10, 10_000)
+    buffer.add(frame(0, seed = 1))
+    buffer.add(ReplayFrame(900, frame(0, seed = 1).bytes, 540, 960, changedAtMs = 400), keep = true)
+    assertEquals(listOf(null, 400L), buffer.snapshot().map { it.changedAtMs })
+  }
+
+  @Test
+  fun everyPictureOfTheVideoGetsItsShareOfTheBitrate() {
+    assertEquals(40_000, ReplayPacker.videoBitrate(emptyList()))
+    assertEquals(48_000, ReplayPacker.videoBitrate(listOf(0, 1000, 2000, 3000)))
+    assertEquals(40_000, ReplayPacker.videoBitrate(listOf(0, 1500, 3000)))
+    assertEquals(133_333, ReplayPacker.videoBitrate(listOf(0, 200, 400, 600, 800)))
+  }
+
+  @Test
   fun nothingToSendIsNull() {
-    assertNull(ReplayPacker.pack(emptyList(), 0, 1000, goodVideo))
-    assertNull(ReplayPacker.pack(listOf(frame(0, 5000)), 0, 1000, goodVideo))
-    assertNotNull(ReplayPacker.pack(listOf(frame(0, 500)), 0, 1000, goodVideo))
+    assertNull(ReplayPacker.pack(emptyList(), 0, 1000, encode = goodVideo))
+    assertNull(ReplayPacker.pack(listOf(frame(0, 5000)), 0, 1000, encode = goodVideo))
+    assertNotNull(ReplayPacker.pack(listOf(frame(0, 500)), 0, 1000, encode = goodVideo))
   }
 
   @Test
   fun aSingleFrameIsSentAsAnImage() {
-    val packed = ReplayPacker.pack(listOf(frame(0, 500)), 0, 1000, goodVideo)!!
+    val packed = ReplayPacker.pack(listOf(frame(0, 500)), 0, 1000, encode = goodVideo)!!
     assertFalse(packed.isVideo)
   }
 }

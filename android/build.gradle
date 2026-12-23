@@ -43,6 +43,8 @@ android {
       if (vectors != null) {
         systemProperty "nabrila.vectors", vectors.absolutePath
       }
+      // How the movement of a replay is thinned out: the same cases on every SDK, a link like the one above.
+      systemProperty "nabrila.motion", project.file("../test/fixtures/motion.json").absolutePath
     }
   }
 }

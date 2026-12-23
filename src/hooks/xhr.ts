@@ -1,5 +1,6 @@
 import { clip, isTextContentType } from '../core/index.ts';
 import { guard } from '../guard.ts';
+import type { CallOnTheWay, CallsOnTheWay } from './waiting.ts';
 
 /** Most bytes of a body kept for its preview. */
 const MAX_PREVIEW_BYTES = 64 * 1024;
@@ -24,17 +25,15 @@ export type XhrHookOptions = {
   record: (call: HttpCall) => void;
   now: () => number;
   session: () => number;
+  /** Where each call is from when it goes out until it ends. */
+  onTheWay?: Pick<CallsOnTheWay, 'add' | 'delete'>;
   captureBodies: boolean;
   /** `true` for a request that must not be listed (the SDK's own, the bundler's). */
   ignore?: (url: string) => boolean;
 };
 
-type Pending = {
-  session: number;
-  method: string;
-  url: string;
+type Pending = CallOnTheWay & {
   headers: Record<string, string>;
-  startedAt: number;
   reqBody: string | null;
   reqBytes: number | null;
   /** `send` ran: the next `loadend` closes this call. */
@@ -47,9 +46,16 @@ type Proto = {
   setRequestHeader: (name: string, value: string) => unknown;
 };
 
+/** Most of a body counted one by one; the size of a longer one is only informative. */
+const MAX_COUNTED = 64 * 1024;
+
+/** UTF-8 bytes of `text`; past `MAX_COUNTED`, estimated from the part that was counted. */
 export function utf8Length(text: string): number {
+  const length = text.length;
+  const end = Math.min(length, MAX_COUNTED);
   let bytes = 0;
-  for (let i = 0; i < text.length; i++) {
+  let i = 0;
+  for (; i < end; i++) {
     const code = text.charCodeAt(i);
     if (code < 0x80) bytes += 1;
     else if (code < 0x800) bytes += 2;
@@ -64,7 +70,7 @@ export function utf8Length(text: string): number {
       }
     } else bytes += 3;
   }
-  return bytes;
+  return i >= length ? bytes : Math.round((bytes * length) / i);
 }
 
 function sizeOf(body: unknown): number | null {
@@ -90,6 +96,10 @@ function parseHeaders(text: string | null | undefined): Record<string, string> {
 
 const clipBytes = (text: string) => clip(text, MAX_PREVIEW_BYTES);
 
+/** It is 0 until the headers arrive, and for good when they never do. */
+const statusOf = ({ status }: { status?: unknown }): number | null =>
+  typeof status === 'number' && status > 0 ? status : null;
+
 /**
  * Patches `XMLHttpRequest`'s prototype: in React Native `fetch`, axios and most libraries go
  * through it. Every original runs first-class (same arguments, same `this`, same result or
@@ -113,13 +123,14 @@ export function installXhrHook(
   const hooks: Proto = {
     open(this: object, ...args: unknown[]) {
       guard(() => {
+        leave(this);
         if (active && !options.ignore?.(String(args[1] ?? ''))) {
           calls.set(this, {
             method: String(args[0] ?? 'GET').toUpperCase(),
             url: String(args[1] ?? ''),
             session: options.session(),
             headers: {},
-            startedAt: 0,
+            at: 0,
             reqBody: null,
             reqBytes: null,
             sent: false,
@@ -143,12 +154,24 @@ export function installXhrHook(
         const call = active ? calls.get(this) : undefined;
         if (call) watch(this, call, body);
       }, undefined);
-      return send.call(this, body);
+      try {
+        return send.call(this, body);
+      } catch (error) {
+        // It never went out, and nobody will say that it ended.
+        guard(() => leave(this), undefined);
+        throw error;
+      }
     },
   };
 
+  /** What this object was on before, if anything, is no longer on its way. */
+  function leave(self: object) {
+    const call = calls.get(self);
+    if (call) options.onTheWay?.delete(call);
+  }
+
   function watch(self: object, call: Pending, body: unknown) {
-    call.startedAt = options.now();
+    call.at = options.now();
     call.reqBytes = sizeOf(body);
     if (
       options.captureBodies &&
@@ -162,9 +185,15 @@ export function installXhrHook(
       responseType?: string;
       responseText?: string;
       getAllResponseHeaders?: () => string;
+      getResponseHeader?: (name: string) => string | null | undefined;
       addEventListener?: (type: string, listener: () => void) => void;
     };
     call.sent = true;
+    call.soFar = () => ({
+      status: statusOf(target),
+      contentType: target.getResponseHeader?.('content-type') ?? null,
+    });
+    options.onTheWay?.add(call);
     if (listened.has(self)) return;
     listened.add(self);
     target.addEventListener?.('loadend', () => {
@@ -173,6 +202,7 @@ export function installXhrHook(
       if (!current?.sent) return;
       calls.delete(self);
       guard(() => {
+        options.onTheWay?.delete(current);
         if (active) finish(target, current);
       }, undefined);
     });
@@ -187,7 +217,7 @@ export function installXhrHook(
     },
     call: Pending
   ) {
-    const status = typeof target.status === 'number' && target.status > 0 ? target.status : null;
+    const status = statusOf(target);
     const resHeaders =
       options.captureBodies || status !== null
         ? parseHeaders(target.getAllResponseHeaders?.())
@@ -214,7 +244,7 @@ export function installXhrHook(
       method: call.method,
       url: call.url,
       statusCode: status,
-      durationMs: options.now() - call.startedAt,
+      durationMs: options.now() - call.at,
       reqBytes: call.reqBytes,
       resBytes,
       reqHeaders: call.headers,

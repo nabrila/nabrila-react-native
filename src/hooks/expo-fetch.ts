@@ -119,8 +119,10 @@ export function installExpoFetchHook(
     const call = guard(() => begin(args), null);
     const result = (start as (...a: unknown[]) => unknown).apply(this, args);
     if (call === null) return result;
+    guard(() => options.onTheWay?.add(call), undefined);
     const done = (response: ResponseLike | undefined) =>
       guard(() => {
+        options.onTheWay?.delete(call);
         if (active) finish(call, response);
       }, undefined);
     // Watches a copy of the promise: the app's own promise and its errors stay untouched.

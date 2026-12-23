@@ -20,6 +20,14 @@ const MAX_HINT = 80;
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 export type EventFields = Record<string, unknown>;
 
+/** Which way a finger set off. */
+export type SwipeWay = 'up' | 'down' | 'left' | 'right';
+const SWIPE_WAYS: readonly SwipeWay[] = ['up', 'down', 'left', 'right'];
+
+/** `dx` and `dy` are what it moved, with y growing downwards. */
+export const swipeWay = (dx: number, dy: number): SwipeWay =>
+  Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
+
 /**
  * A recorded event. `fields` already hold plain JSON values; `toJson` adds `kind` and `tMs`
  * (milliseconds since the origin, never negative).
@@ -35,12 +43,16 @@ export class RecordedEvent {
    * `xNorm` and `yNorm` are relative to the screen, `0..1`. Both are `null` for a tap inside a
    * `NabrilaMask` (or if either coordinate is missing/non-finite): where a finger lands on a masked
    * PIN pad tells the PIN, and the viewer drops half-null coordinates.
+   *
+   * It is noted when the finger lands. If it goes on to drag something, `swipe` says which way,
+   * never for a tap without a position.
    */
   static tap(args: {
     at: number;
     xNorm: number | null;
     yNorm: number | null;
     targetHint: string | null;
+    swipe?: SwipeWay | null;
   }): RecordedEvent {
     const placed =
       args.xNorm !== null &&
@@ -52,7 +64,13 @@ export class RecordedEvent {
       xNorm: placed ? clamp01(args.xNorm as number) : null,
       yNorm: placed ? clamp01(args.yNorm as number) : null,
       targetHint: args.targetHint === null ? null : clip(args.targetHint, MAX_HINT),
+      ...(placed && args.swipe ? { swipe: args.swipe } : {}),
     });
+  }
+
+  /** The finger of this tap turned out to be dragging something. */
+  swiped(way: SwipeWay): void {
+    if (this.kind === 'tap' && this.fields.xNorm !== null) this.fields.swipe = way;
   }
 
   static navigation(args: {
@@ -96,6 +114,8 @@ export class RecordedEvent {
     resHeaders?: Record<string, string> | null;
     reqBodyPreview?: string | null;
     resBodyPreview?: string | null;
+    /** On its way still, at the moment of the report. */
+    pending?: boolean;
   }): RecordedEvent {
     const present = <T>(key: string, value: T | null | undefined) =>
       value === null || value === undefined ? {} : { [key]: value };
@@ -109,6 +129,7 @@ export class RecordedEvent {
       ...whole('statusCode', args.statusCode),
       durationMs:
         Number.isFinite(args.durationMs) && args.durationMs >= 0 ? Math.trunc(args.durationMs) : 0,
+      ...(args.pending ? { pending: true } : {}),
       ...whole('reqBytes', args.reqBytes),
       ...whole('resBytes', args.resBytes),
       ...headers('reqHeaders', args.reqHeaders),
@@ -153,6 +174,7 @@ export class RecordedEvent {
         xNorm: num(f.xNorm),
         yNorm: num(f.yNorm),
         targetHint: text(f.targetHint),
+        swipe: SWIPE_WAYS.find((way) => way === f.swipe) ?? null,
       });
     }
     if (kind === 'navigation') {
@@ -252,10 +274,15 @@ export class EventBuffer {
     this.start = 0;
   }
 
-  /** Chronological JSON; `tMs` counts from the oldest kept event. */
-  toJson(): Record<string, unknown>[] {
-    const origin = this.origin;
-    return origin === null ? [] : this.snapshot().map((event) => event.toJson(origin));
+  /**
+   * Chronological JSON; `tMs` counts from the oldest kept event, or from `from` when something else
+   * in the report (the replay) began before it.
+   */
+  toJson(from?: number | null): Record<string, unknown>[] {
+    const oldest = this.origin;
+    if (oldest === null) return [];
+    const origin = Math.min(oldest, from ?? oldest);
+    return this.snapshot().map((event) => event.toJson(origin));
   }
 }
 

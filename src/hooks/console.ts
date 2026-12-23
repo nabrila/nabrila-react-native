@@ -1,5 +1,6 @@
 import type { LogLevel } from '../core/index.ts';
 import { guard } from '../guard.ts';
+import { boundedJson } from './bounded-json.ts';
 import { isEcho } from './recorded-errors.ts';
 
 export type LogRecorder = (level: LogLevel, message: string, stackTrace?: string) => void;
@@ -8,11 +9,17 @@ const LEVELS = { log: 'info', info: 'info', warn: 'warn', error: 'error', debug:
 type Method = keyof typeof LEVELS;
 type Fn = (...args: unknown[]) => void;
 
-function show(value: unknown): string {
-  if (typeof value === 'string') return value;
+/**
+ * Most characters of one line built from the arguments. Well past what is kept, so the cut that
+ * matters (and keeps secrets whole) is the one redaction makes.
+ */
+const MAX_FORMATTED = 16_000;
+
+function show(value: unknown, room: number): string {
+  if (typeof value === 'string') return value.length > room ? value.slice(0, room + 1) : value;
   if (value instanceof Error) return `${value.name}: ${value.message}`;
   try {
-    return JSON.stringify(value) ?? String(value);
+    return boundedJson(value, room) ?? String(value);
   } catch {
     try {
       return String(value);
@@ -26,7 +33,12 @@ function show(value: unknown): string {
 export function formatArgs(args: readonly unknown[]): { message: string; stack?: string } {
   if (args.length === 1 && typeof args[0] === 'string') return { message: args[0] };
   const error = args.find((arg): arg is Error => arg instanceof Error);
-  return { message: args.map(show).join(' '), stack: error?.stack };
+  let message = '';
+  for (let i = 0; i < args.length && message.length <= MAX_FORMATTED; i++) {
+    if (i > 0) message += ' ';
+    message += show(args[i], MAX_FORMATTED - message.length);
+  }
+  return { message, stack: error?.stack };
 }
 
 /**

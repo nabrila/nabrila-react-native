@@ -22,6 +22,8 @@ export type NativeReplayTake = {
   ref: string;
   bytes: number;
   metaJson: string;
+  /** The epoch time `tMs` counts from. An older native build does not say it. */
+  originMs?: number;
 };
 
 /** How the replay records; the defaults are those of `NabrilaReplay` in the Flutter SDK. */
@@ -103,14 +105,20 @@ export interface Spec extends TurboModule {
   captureScreen(options: NativeCaptureOptions): Promise<NativeScreenshot>;
   /**
    * Freezes the last moments and packs them (an MP4, or single JPEGs when the encoder fails) to at
-   * most `budgetBytes`. `originMs` is the epoch time `tMs` counts from (the oldest event), or `0`
-   * to count from the first frame. Recording stays paused until the replay is released.
+   * most `budgetBytes`. `originMs` is the epoch time of the oldest event, or `0` without any: `tMs`
+   * counts from it or from the first frame, whichever came first, and the answer says from which.
+   * Recording stays paused until the replay is released.
    */
   takeReplay(budgetBytes: number, originMs: number): Promise<NativeReplayTake>;
   /** Starts keeping the last moments in memory. Safe to repeat. */
   startReplay(options: NativeReplayOptions): void;
   /** Stops recording and forgets the frames. Safe to repeat. */
   stopReplay(): void;
+  /**
+   * The network just answered the app: what it shows next is worth a picture. An older native build
+   * may lack it.
+   */
+  replayAnswered(): void;
   /**
    * How the screenshot and the replay mark maps, web views and video players: a veil, a dashed
    * edge and a short label. Colors are 0xAARRGGBB. Without it nothing is marked.

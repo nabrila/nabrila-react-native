@@ -9,8 +9,11 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-/** A replay written to the attachments folder, ready for `sealToOutbox`. */
-internal class TakenReplay(val ref: String, val bytes: Long, val metaJson: String)
+/**
+ * A replay written to the attachments folder, ready for `sealToOutbox`. [originMs] is where the
+ * report's `tMs` count from: the first event, or the first picture when it is older.
+ */
+internal class TakenReplay(val ref: String, val bytes: Long, val metaJson: String, val originMs: Long)
 
 /**
  * Freezes what the [ReplayRecorder] kept and packs it as the Flutter SDK does: an MP4 from the
@@ -36,9 +39,12 @@ internal class ReplayTaker(
       if (!recorder.videoAllowed()) return null
       val frames = recorder.snapshot()
       if (frames.isEmpty()) return null
-      val origin = if (originMs > 0) originMs else frames.first().atMs
-      val packed = ReplayPacker.pack(frames, origin, budgetBytes, ::encodeVideo) ?: return null
-      val written = write(packed)
+      val first = frames.first().atMs
+      val origin = if (originMs > 0) minOf(originMs, first) else first
+      val motion = recorder.motionSince(origin, first)
+      val held = recorder.heldSince(origin, first)
+      val packed = ReplayPacker.pack(frames, origin, budgetBytes, motion, held, ::encodeVideo) ?: return null
+      val written = write(packed, origin)
       kept = true
       return written
     } finally {
@@ -58,7 +64,7 @@ internal class ReplayTaker(
   private fun encodeVideo(jpegs: List<ByteArray>, times: List<Int>, width: Int, height: Int): ByteArray? {
     if (Build.VERSION.SDK_INT < VideoEncoder.MIN_SDK) return null
     val job = videoWorker.submit(Callable {
-      video.encode(jpegs, times.map { it.toLong() }, width, height, BITRATE, videoQuality())
+      video.encode(jpegs, times.map { it.toLong() }, width, height, ReplayPacker.videoBitrate(times), videoQuality())
     })
     return try {
       job.get(VIDEO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -68,15 +74,14 @@ internal class ReplayTaker(
     }
   }
 
-  private fun write(packed: PackedReplay): TakenReplay {
+  private fun write(packed: PackedReplay, originMs: Long): TakenReplay {
     val (ref, file: File) = attachments.create("replay", if (packed.isVideo) "mp4" else "jpegs")
     file.writeBytes(packed.blob)
-    return TakenReplay(ref, file.length(), packed.metaJson)
+    return TakenReplay(ref, file.length(), packed.metaJson, originMs)
   }
 
   companion object {
     const val REF_PREFIX = "replay-"
-    private const val BITRATE = 40_000
     private const val VIDEO_TIMEOUT_SECONDS = 8L
   }
 }

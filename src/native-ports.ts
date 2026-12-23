@@ -54,7 +54,7 @@ const bodyFields = (body: UploadBody | null) =>
 export function createNativePorts(
   native: Spec,
   clock: () => number = Date.now,
-  /** The instant the events' `tMs` count from, so the replay's frames share it; `null` if none. */
+  /** When the oldest event happened, so the replay's frames share its clock; `null` if none. */
   replayOrigin: () => number | null = () => null
 ): PlatformPorts {
   return {
@@ -70,6 +70,7 @@ export function createNativePorts(
           ref: taken.ref,
           bytes: taken.bytes,
           meta: JSON.parse(taken.metaJson),
+          ...(taken.originMs ? { originMs: taken.originMs } : {}),
         } as ReplayTake;
       },
     },

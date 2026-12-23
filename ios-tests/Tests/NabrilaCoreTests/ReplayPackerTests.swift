@@ -130,6 +130,27 @@ final class ReplayPackerTests: XCTestCase {
     XCTAssertEqual(packed.blob.count, 400)
   }
 
+  func testTheMovementThePaceAndWhenAPictureChangedTravelInBothFormats() throws {
+    var known = frame(2000, seed: 2)
+    known.changedAtMs = 1700
+    let frames = [frame(1000, seed: 1), known]
+    let motion = #"{"touches":[[0,1,2]]}"#
+    let pace = #"[{"tMs":0,"ms":900,"why":"memory","paused":true}]"#
+    for encode in [goodVideo, { _, _, _, _ in nil }] {
+      let packed = try XCTUnwrap(
+        ReplayPacker.pack(frames: frames, originMs: 500, budget: 100_000, motion: motion, pace: pace, encode: encode))
+      let meta = try json(packed.metaJson)
+      let points = meta["frames"] as! [[String: Any]]
+      XCTAssertNil(points[0]["cMs"])
+      XCTAssertEqual(points[1]["cMs"] as? Int, 1200)
+      XCTAssertEqual((meta["motion"] as? [String: [[Int]]])?["touches"], [[0, 1, 2]])
+      let still = try XCTUnwrap(ReplayPacker.pack(frames: frames, originMs: 500, budget: 100_000, encode: encode))
+      XCTAssertEqual((meta["pace"] as? [[String: Any]])?.first?["why"] as? String, "memory")
+      let bare = try json(still.metaJson)
+      XCTAssertTrue(bare["motion"] == nil && bare["pace"] == nil)
+    }
+  }
+
   func testNothingToSendIsNil() {
     XCTAssertNil(ReplayPacker.pack(frames: [], originMs: 0, budget: 1000, encode: goodVideo))
     XCTAssertNil(ReplayPacker.pack(frames: [frame(0, size: 5000)], originMs: 0, budget: 1000, encode: goodVideo))

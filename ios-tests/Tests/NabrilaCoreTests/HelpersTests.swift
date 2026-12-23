@@ -35,6 +35,55 @@ final class HelpersTests: XCTestCase {
     XCTAssertNil(Base64Url.decode("abcde"))
   }
 
+  func testAViewAtRestKeepsItsModelBox() {
+    let box = CGRect(x: 10, y: 20, width: 100, height: 40)
+    XCTAssertEqual(coveringBox(model: box, presentation: box.offsetBy(dx: 0.001, dy: 0)), box)
+  }
+
+  func testAViewInMotionIsCoveredWhereItIsAndWhereItIsGoing() {
+    let box = coveringBox(
+      model: CGRect(x: 0, y: 0, width: 100, height: 40), presentation: CGRect(x: 30, y: 10, width: 100, height: 40))
+    XCTAssertEqual(box, CGRect(x: 0, y: 0, width: 130, height: 50))
+  }
+
+  func testAViewSeenAtOnlyOneOfTheTwoPlacesIsCoveredThere() {
+    let box = CGRect(x: 30, y: 10, width: 100, height: 40)
+    XCTAssertEqual(coveringBox(model: nil, presentation: box), box)
+    XCTAssertEqual(coveringBox(model: box, presentation: nil), box)
+    XCTAssertNil(coveringBox(model: nil, presentation: nil))
+  }
+
+  func testABoxIsCutToWhatItIsInside() {
+    let list = CGRect(x: 0, y: 200, width: 390, height: 400)
+    let row = CGRect(x: 20, y: 150, width: 350, height: 120)
+    XCTAssertEqual(shownPart(of: row, in: list), CGRect(x: 20, y: 200, width: 350, height: 70), "half gone under a bar")
+    XCTAssertNil(shownPart(of: row.offsetBy(dx: 0, dy: -100), in: list), "scrolled away")
+    XCTAssertNil(shownPart(of: .zero, in: list), "without any size")
+    XCTAssertEqual(shownPart(of: row, in: .infinite), row, "nothing cuts it")
+    let odd = CGRect(x: 0, y: CGFloat.nan, width: 10, height: 10)
+    XCTAssertEqual(shownPart(of: odd, in: list).map { wentOver($0, from: .zero, to: .zero) }, true, "nobody knows where it is")
+    XCTAssertEqual(shownPart(of: row, in: odd), row, "nor what cuts it")
+  }
+
+  func testWhatHangsOutOfABoxIsNotInIt() {
+    let box = CGRect(x: 10, y: 10, width: 100, height: 50)
+    XCTAssertTrue(holds(box, CGRect(x: 10, y: 10, width: 100.001, height: 50)), "but for the rounding")
+    XCTAssertFalse(holds(box, CGRect(x: 90, y: 0, width: 30, height: 30)), "a badge on its corner")
+    XCTAssertFalse(holds(CGRect(x: 10, y: 10, width: 0, height: 0), box), "what a view without size holds")
+  }
+
+  func testAHeldCaptureTriesAgainUntilTheLimit() {
+    var hold = TransitionHold(stepMs: 100, limitMs: 250)
+    XCTAssertEqual(hold.retry(nowMs: 1000), 100)
+    XCTAssertEqual(hold.retry(nowMs: 1249), 100)
+    XCTAssertFalse(hold.isOver(nowMs: 1249))
+    XCTAssertTrue(hold.isOver(nowMs: 1250), "asking changes nothing")
+    XCTAssertNil(hold.retry(nowMs: 1250))
+    hold.clear()
+    XCTAssertFalse(hold.isOver(nowMs: 5000))
+    XCTAssertEqual(hold.retry(nowMs: 5000), 100)
+  }
+
   func testFailuresCarryAStableCode() {
     XCTAssertEqual(NativeFailure.of(EnvelopeTooLarge(bytes: 9), fallback: "io").code, "too_large")
     XCTAssertEqual(NativeFailure.of(URLError(.timedOut), fallback: "network").code, "timeout")
@@ -88,6 +137,32 @@ final class HelpersTests: XCTestCase {
     // Sub-point views still map to visible pixels at Retina scales (e.g. 0.5pt -> 1.5px at 3x).
     XCTAssertEqual(maskRect(CGRect(x: 5, y: 5, width: 0.5, height: 50), in: picture), CGRect(x: 5, y: 5, width: 0.5, height: 50))
     XCTAssertNil(maskRect(CGRect(x: 5, y: 5, width: 0, height: 50), in: picture))
+  }
+
+  func testAFingerThatCrossesABoxWasOnIt() {
+    let pad = CGRect(x: 100, y: 200, width: 100, height: 100)
+    func went(_ x0: CGFloat, _ y0: CGFloat, _ x1: CGFloat, _ y1: CGFloat) -> Bool {
+      wentOver(pad, from: CGPoint(x: x0, y: y0), to: CGPoint(x: x1, y: y1))
+    }
+    XCTAssertTrue(went(150, 250, 150, 250), "still, inside")
+    XCTAssertTrue(went(50, 250, 150, 250), "from outside")
+    XCTAssertTrue(went(150, 250, 50, 20), "to outside")
+    XCTAssertTrue(went(50, 250, 300, 250), "from side to side, with no point inside")
+    XCTAssertTrue(went(90, 280, 120, 310), "over a corner")
+    XCTAssertTrue(went(100, 200, 100, 200), "on the edge")
+    XCTAssertFalse(went(50, 250, 90, 250), "short of it")
+    XCTAssertFalse(went(50, 280, 110, 340), "past a corner")
+    XCTAssertFalse(went(50, 50, 300, 50), "above")
+    XCTAssertFalse(went(250, 100, 250, 400), "beside")
+  }
+
+  func testABoxThatCannotBeMeasuredCounts() {
+    let far = CGPoint(x: 900, y: 900)
+    for odd in [CGRect(x: CGFloat.nan, y: 0, width: 1, height: 1), CGRect(x: 0, y: 0, width: CGFloat.infinity, height: 1), .null] {
+      XCTAssertTrue(wentOver(odd, from: far, to: far))
+    }
+    XCTAssertTrue(wentOver(CGRect(x: 0, y: 0, width: 1, height: 1), from: far, to: CGPoint(x: CGFloat.nan, y: 0)))
+    XCTAssertFalse(wentOver(CGRect(x: 900, y: 900, width: 0, height: 10), from: far, to: far), "nothing of it shows")
   }
 
   func testLightAreasGetTheLightPlaceholder() {

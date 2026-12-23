@@ -7,6 +7,9 @@ struct ReplayFrame {
   let width: Int
   let height: Int
   var format: String = "jpeg"
+  /// When what the picture shows appeared, up to a second before the picture. Nil when nobody can
+  /// tell.
+  var changedAtMs: Int? = nil
 }
 
 /// The last moments of the app as masked JPEGs, in memory. The oldest go first when there are more
@@ -113,10 +116,12 @@ enum ReplayPacker {
     return kept.reversed()
   }
 
-  /// `originMs` is where `tMs` counts from (the oldest event), epoch milliseconds. `encode` turns
-  /// JPEG frames at times (ms from the first) into MP4 bytes, or returns nil / throws when it cannot.
+  /// `originMs` is where `tMs` counts from (the oldest event), epoch milliseconds. `motion` is how the
+  /// app moved between the frames and `pace` when something held the replay back, both already JSON
+  /// (`MotionLog.json`, `PaceLog.json`). `encode` turns JPEG frames at times (ms from the first) into
+  /// MP4 bytes, or returns nil / throws when it cannot.
   static func pack(
-    frames: [ReplayFrame], originMs: Int, budget: Int,
+    frames: [ReplayFrame], originMs: Int, budget: Int, motion: String? = nil, pace: String? = nil,
     encode: (_ jpegs: [Data], _ times: [Int], _ width: Int, _ height: Int) throws -> Data?
   ) -> PackedReplay? {
     if frames.isEmpty || budget <= 0 { return nil }
@@ -134,12 +139,17 @@ enum ReplayPacker {
     }
     // Some encoders ignore the quality asked for; a video heavier than its own frames is not worth it.
     if let current = video, current.bytes.count > run.reduce(0, { $0 + $1.bytes.count }) { video = nil }
+    let more = (motion.map { #","motion":\#($0)"# } ?? "") + (pace.map { #","pace":\#($0)"# } ?? "")
+    /// When what the picture shows appeared, only when somebody knows.
+    func changed(_ frame: ReplayFrame) -> String {
+      frame.changedAtMs.map { #","cMs":\#(max(0, $0 - originMs))"# } ?? ""
+    }
     if let video {
       let points = run.indices.map {
-        #"{"tMs":\#(max(0, run[$0].atMs - originMs)),"vMs":\#(video.times[$0])}"#
+        #"{"tMs":\#(max(0, run[$0].atMs - originMs)),"vMs":\#(video.times[$0])\#(changed(run[$0]))}"#
       }
       let meta =
-        #"{"format":"mp4","bytes":\#(video.bytes.count),"width":\#(video.width),"height":\#(video.height),"frames":[\#(points.joined(separator: ","))]}"#
+        #"{"format":"mp4","bytes":\#(video.bytes.count),"width":\#(video.width),"height":\#(video.height),"frames":[\#(points.joined(separator: ","))]\#(more)}"#
       return PackedReplay(blob: video.bytes, metaJson: meta, isVideo: true)
     }
     let kept = framesWithin(frames, budget: budget)
@@ -148,10 +158,10 @@ enum ReplayPacker {
     var blob = Data(capacity: totalBytes)
     for frame in kept { blob.append(frame.bytes) }
     let points = kept.map {
-      #"{"tMs":\#(max(0, $0.atMs - originMs)),"bytes":\#($0.bytes.count),"format":\#(jsonString($0.format)),"width":\#($0.width),"height":\#($0.height)}"#
+      #"{"tMs":\#(max(0, $0.atMs - originMs))\#(changed($0)),"bytes":\#($0.bytes.count),"format":\#(jsonString($0.format)),"width":\#($0.width),"height":\#($0.height)}"#
     }
     return PackedReplay(
-      blob: blob, metaJson: #"{"format":"images","frames":[\#(points.joined(separator: ","))]}"#,
+      blob: blob, metaJson: #"{"format":"images","frames":[\#(points.joined(separator: ","))]\#(more)}"#,
       isVideo: false)
   }
 

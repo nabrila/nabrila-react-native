@@ -41,6 +41,11 @@ export type UploadResult = {
   keyCustodyFailed: boolean;
   /** The one-time permission to store the key, kept for a later retry. */
   keyToken: string | null;
+  /**
+   * Spike protection kept the report until the team releases it: its link opens after that.
+   * Missing on servers before this field, and on a report sent again from the outbox.
+   */
+  held?: boolean;
 };
 
 /** What every request needs; the platform enters through `transport`. */
@@ -186,5 +191,6 @@ export async function uploadReport(
     keyStoredOnServer: stored,
     keyCustodyFailed: failed,
     keyToken: failed && !refused ? keyToken : null,
+    held: json.held === true,
   };
 }

@@ -15,6 +15,9 @@ jest.mock('../NativeNabrila', () => ({
 }));
 
 const KEY = { appKey: 'nbr_test', enabled: true, endpoint: 'https://nabrila.test' };
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+};
 const routes = () =>
   ((NabrilaRuntime.current?.buffer.toJson() ?? []) as Array<{ kind: string; toRoute: string }>).map(
     (e) => e.toRoute
@@ -129,10 +132,11 @@ describe('native view mark', () => {
     expect(argbOf('#94A3B8')).toBe(0xff94a3b8);
   });
 
-  it('tells the native side how to mark maps, web views and video, in the phone language', () => {
+  it('tells the native side how to mark maps, web views and video, in the phone language', async () => {
     const fake = fakeNative();
     mockCurrent = fake.native;
     Nabrila.start(KEY);
+    await settle();
     expect(fake.native.setNativeViewMark).toHaveBeenCalledWith(...nativeViewMark());
     const [veil, edge, label, background, text] = nativeViewMark('es-BO');
     expect([veil, edge, label, background]).toEqual([
@@ -140,6 +144,15 @@ describe('native view mark', () => {
     ]);
     expect(text).toBe('Vista nativa · puede diferir');
     expect(nativeViewMark('xx')[4]).toBe('Native view · may differ');
+  });
+
+  it('tells it to stop looking at the app when the SDK stops', async () => {
+    const fake = fakeNative();
+    mockCurrent = fake.native;
+    Nabrila.start(KEY);
+    await settle();
+    stop();
+    expect(fake.native.setNativeViewMark).toHaveBeenLastCalledWith(0, 0, 0, 0, '');
   });
 
   it('starts even when the native module has no such method', () => {

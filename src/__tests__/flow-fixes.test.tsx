@@ -15,7 +15,7 @@ import { glance, lines, summarize } from '../flow/summary';
 import { EventBuffer } from '../core/index';
 import { stop } from '../lifecycle';
 import { Nabrila } from '../Nabrila';
-import { NabrilaScope, recordTouch } from '../NabrilaScope';
+import { NabrilaScope, recordTouch, settleTouch } from '../NabrilaScope';
 import { NabrilaRuntime } from '../runtime';
 import { fiberOfEvent, resolveTap, type FiberLike } from '../tap-resolver';
 import type { Spec } from '../NativeNabrila';
@@ -121,6 +121,25 @@ describe('what a tap touched', () => {
     const hints = runtime.buffer.toJson().map((e) => e.targetHint);
     expect(hints).toEqual(['Log something', 'Log something', null]);
     expect(fiberOfEvent({ _targetInst: null, target: null })).toBeNull();
+  });
+
+  it('tells a finger that dragged something from one that tapped it', async () => {
+    const runtime = makeRuntime(fakeNative().native);
+    const at = (identifier: string, pageX: number, pageY: number) =>
+      ({ nativeEvent: { identifier, pageX, pageY } }) as unknown as GestureResponderEvent;
+    // Two fingers at once, one of them only a little shaky.
+    recordTouch(at('1', 100, 400), runtime);
+    recordTouch(at('2', 200, 400), runtime);
+    settleTouch(at('1', 103, 250), false);
+    settleTouch(at('2', 206, 404), false);
+    // A list takes the finger as soon as it knows.
+    recordTouch(at('1', 100, 400), runtime);
+    settleTouch(at('1', 100, 408), true);
+    recordTouch(at('1', 100, 400), runtime);
+    settleTouch(at('1', 100, 401), true);
+    settleTouch(at('1', 100, 900), false);
+    const swipes = runtime.buffer.toJson().map((event) => event.swipe);
+    expect(swipes).toEqual(['up', undefined, 'down', undefined]);
   });
 });
 

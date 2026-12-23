@@ -1,3 +1,114 @@
+## 0.4.0
+
+- **Privacy fix.** What `NabrilaMask` or a text field hides could be seen in a
+  replay picture, or in the screenshot of the report, taken while a screen was
+  animating (a push, a pop, a modal, a fade). No picture is taken now while a
+  screen moves, the first one waits until it stops, and what was masked a moment
+  before is covered too. These also showed, with the app still, and are covered
+  now:
+  - what a masked view paints out of its box, such as a badge on a corner;
+  - what is in a masked view that has no size of its own;
+  - on Android, a mask or a text field on a screen that the keyboard pushed up;
+  - on Android, which key of a masked pad was pressed: its ripple when it has no
+    edges of its own (`android_ripple` with `borderless`), or how far the cover
+    reached and how dark it was. A PIN could be read that way. No picture is taken
+    now until the key has gone out, and a report opened at that moment covers the
+    whole mask;
+  - on Android 12 and later, what is in a list that is pulled past its end, which
+    the phone stretches, also one drawn upside down, as a chat. No picture is taken
+    until it is back in its shape;
+  - on Android, a view that the app had just moved, and one that an old animation
+    left away from its place (`fillAfter`). Nothing private there is photographed:
+    when it cannot be covered, the report goes without a screenshot;
+  - on iOS, the top and the bottom of what is written in a `TextInput` whose
+    letters are taller than the field;
+  - on iOS, something hidden that opened a menu with a long press, and the calendar
+    of a hidden date picker. No picture is taken while they are open, and a report
+    made then goes without a screenshot;
+  - on iOS, something hidden while it faded out, while the app moved or shook it,
+    and while a sheet with it bounced. The replay waits until it stops;
+  - on iOS, a hidden view drawn in perspective out of its mask.
+
+  Still in sight on iOS: a bar that blurs what is behind it can take a pale tint
+  from the color of something hidden that passes under it.
+
+  Reports sent by earlier versions keep what they hold: review them if your app
+  masks something private.
+
+- **Privacy fix.** A password or a token could be read in a line of the console,
+  in an error and in a body. `[REDACTED]` now covers them also in the address that
+  a line prints (`?token=…`), in a list or an object under a name that sounds like
+  a secret, in JSON written inside JSON and in every cookie of a header, not only
+  the first. Up to now, 14 of 15 common ways to print one left it in sight.
+- Fixed: on iOS, an alert of the app was pictured over a black screen. Every window
+  of the app is in the picture now, with the masks of all of them.
+- Fixed: a mask that scrolled under a bar was painted over the bar. It is now cut
+  where the list cuts it.
+- Fixed: on Android, after the phone had been asleep, the report told taps and
+  requests as if they had come before they did.
+- The replay now plays like a video in the viewer. Next to the pictures, the
+  phone measures how the app moves (the finger, the lists, also one inside
+  another, and the screens, sheets and dialogs that come and go), and the viewer
+  moves the real pictures along those measures. The measures add about 2 KB to a
+  report. In use it takes more pictures than before (31 instead of 19 in the same
+  25 seconds on an Android emulator), and while the app is still it measures
+  nothing. No movement is kept of a finger that touches a `NabrilaMask` or a text
+  field, even one that comes in from outside, presses a key in it from around it
+  (`hitSlop`) or finds the mask below it, nor of a list inside one.
+- Pictures are taken where they are worth it: none while a screen slides in or
+  out, one as soon as it stops, one 80 ms after the network answered if the app
+  drew something, and a list on the move by the distance it covers. Each one says
+  when what it shows appeared.
+- Sharper replays: pictures are kept at up to 1.5x density (it was 1x), so small
+  text reads better. They weigh more too: in those 25 seconds the video went from
+  249 KB to 435 KB. `maxMemoryBytes` is now 6 MB and `maxSide` 1440 by default; if
+  you set them, yours still count.
+- The replay adapts to each phone better. It starts from what the phone is (its
+  memory, and the performance class Android declares), remembers in the app's
+  private storage what worked last time, and tries more less often when the last
+  try was too much. When something holds it back, the report says when and why: how
+  long each picture took, battery saver, heat or little memory.
+- A slow phone keeps a replay you can read. On Android it used to shrink its
+  pictures to half; now it takes them at 1x or more, and then less often. On iOS a
+  smaller picture takes about as long, so there it only takes them less often. Both
+  go down to one every 4 seconds, plus one at each touch and the ones that nobody
+  could guess from the pictures around them: a screen that settled, what the
+  network answered and a list that goes by. Of those it takes up to three in a row,
+  300 ms apart (more on iOS where copying the screen is slow), and then one a
+  second.
+- Fixed: on iOS, text in a list on the move could not be read in the replay
+  video. Its encoder gave those pictures the fewest bits. Now each picture gets
+  what it needs for what changed in it. In a test shop of plain lists, 27 pictures
+  went from 185 KB to 463 KB (iOS simulator).
+- Fixed: the replay video of an Android phone lost up to 15 pixels on its right
+  and bottom edges, and iOS shrank each picture to fit. Both keep the whole
+  picture at its own size now, and the video says which colors it uses (BT.709),
+  so browsers show the ones of the app.
+- A request that has no answer yet when the report is opened is in it, as
+  pending, with how long it has been waiting: often that is the bug, and it was
+  nowhere. With `expo/fetch` its time still runs until the headers.
+- iOS copies the screen in one of two ways, the one that holds the main thread
+  less on each phone: the first pictures try both.
+- Fixed: a replay that began before the first event of the report showed those
+  moments as one still picture. Events, pictures and movement now count from the
+  same instant, the oldest of them.
+- A finger that drags is now told as a swipe, with the way it went, and not as a
+  tap on whatever was under it: going down a list used to read as pressing its
+  rows. Inside `NabrilaMask` neither the place nor the way is kept.
+- One slow picture no longer passes for a slow phone. The first one after the app
+  opens costs more than the rest, and it alone used to slow the replay down, and
+  on Android to halve its size, for several seconds.
+- Less work on Android while nothing happens: the accelerometer that notices a
+  shake is read 10 times a second instead of 50 until the phone moves. A shake is
+  found as fast as before.
+- Very long log lines and bodies no longer hold the JavaScript thread: a 1 MB
+  `console.log` went from 5.1 ms to under 0.1 ms and a 2 MB JSON body from
+  2.3 ms to 0.1 ms (measured on a computer; a small object costs 1 µs more).
+  Two things change in what a report keeps: a line of more than 8,096 characters
+  without a single space is written as `[REDACTED]`, and in a body of more than
+  200,000 characters a sensitive value whose quotes never close is hidden to the
+  end.
+
 ## 0.3.0
 
 - Bundled Apple's iOS privacy manifest (`PrivacyInfo.xcprivacy`) via

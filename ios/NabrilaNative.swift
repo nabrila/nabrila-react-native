@@ -45,12 +45,19 @@ public final class NabrilaNative: NSObject {
 
   @objc public func captureScreen(_ maxSide: Double, done: @escaping NabrilaDone) {
     let attachments = self.attachments
-    onMain(done, "capture_failed") {
-      let shot = try ScreenCapture.capture(maxSide: CGFloat(maxSide), attachments: attachments)
-      return [
-        "ref": shot.ref, "bytes": Double(shot.bytes), "width": Double(shot.width),
-        "height": Double(shot.height),
-      ] as [String: Any]
+    let queue = self.queue
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated {
+        ScreenCapture.captureSettled(maxSide: CGFloat(maxSide), attachments: attachments, queue: queue) { result in
+          self.settle(done, "capture_failed") {
+            let shot = try result.get()
+            return [
+              "ref": shot.ref, "bytes": Double(shot.bytes), "width": Double(shot.width),
+              "height": Double(shot.height),
+            ] as [String: Any]
+          }
+        }
+      }
     }
   }
 
@@ -62,30 +69,54 @@ public final class NabrilaNative: NSObject {
       let signals = DeviceSignals.read(directory: FileManager.default.temporaryDirectory)
       // Main only reads the view tree and draws the window; the masks and the JPEG of the frame
       // that marks this moment are made below, off the main thread.
-      let (recorder, pending, videoQuality) = DispatchQueue.main.sync {
-        MainActor.assumeIsolated { () -> (ReplayRecorder?, PendingCapture?, Double) in
-          if self.recorder?.videoAllowed(signals) == false {
-            return (nil, nil, self.replayVideoQuality)
+      final class Moment: @unchecked Sendable {
+        var recorder: ReplayRecorder?
+        var pending: PendingCapture?
+        var motion: MotionLog?
+        var held: PaceLog?
+        var videoQuality = 0.5
+      }
+      let moment = Moment()
+      let ready = DispatchSemaphore(value: 0)
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          moment.videoQuality = self.replayVideoQuality
+          guard let recorder = self.recorder, recorder.videoAllowed(signals) else {
+            ready.signal()
+            return
           }
-          let pending = self.recorder?.captureNow()
-          self.recorder?.pause()
-          return (self.recorder, pending, self.replayVideoQuality)
+          moment.recorder = recorder
+          recorder.captureNow { pending in
+            moment.pending = pending
+            // Pausing lets go of whatever is moving, so the movement is whole.
+            recorder.pause()
+            moment.motion = recorder.motion.log
+            moment.held = recorder.held
+            ready.signal()
+          }
         }
       }
+      ready.wait()
+      let recorder = moment.recorder
+      let videoQuality = moment.videoQuality
       // `keep` returns once the frame is in the store, so `snapshot()` holds it.
-      if let pending { recorder?.keep(pending) }
+      if let pending = moment.pending { recorder?.keep(pending) }
       let frames = recorder?.snapshot() ?? []
       var taken: TakenReplay?
       do {
         taken = try self.taker.take(
           frames: frames, budgetBytes: Self.safeInt(budgetBytes, fallback: 0),
-          originMs: Self.safeInt(originMs, fallback: 0), videoQuality: videoQuality)
+          originMs: Self.safeInt(originMs, fallback: 0), videoQuality: videoQuality, motion: moment.motion,
+          held: moment.held)
       } catch {
         self.resumeReplay()
         throw error
       }
       if taken == nil { self.resumeReplay() }
-      return ["ref": taken?.ref ?? "", "bytes": Double(taken?.bytes ?? 0), "metaJson": taken?.metaJson ?? ""] as [String: Any]
+      return [
+        "ref": taken?.ref ?? "", "bytes": Double(taken?.bytes ?? 0), "metaJson": taken?.metaJson ?? "",
+        "originMs": Double(taken?.originMs ?? 0),
+      ] as [String: Any]
     }
   }
 
@@ -98,8 +129,8 @@ public final class NabrilaNative: NSObject {
     var config = ReplayConfig()
     config.frameIntervalMs = max(number("frameIntervalMs", 1000), 100)
     config.maxFrames = max(Self.safeInt(number("maxFrames", 120), fallback: 120), 2)
-    config.maxMemoryBytes = max(Self.safeInt(number("maxMemoryBytes", 4_000_000), fallback: 4_000_000), 200_000)
-    config.maxSide = max(number("maxSide", 960), 240)
+    config.maxMemoryBytes = max(Self.safeInt(number("maxMemoryBytes", 6_000_000), fallback: 6_000_000), 200_000)
+    config.maxSide = max(number("maxSide", 1440), 240)
     config.imageQuality = min(max(number("imageQuality", 45), 10), 100)
     config.videoQuality = min(max(number("videoQuality", 0.5), 0.05), 1)
     config.maskAllText = (options["maskAllText"] as? NSNumber)?.boolValue ?? false
@@ -107,14 +138,15 @@ public final class NabrilaNative: NSObject {
     DispatchQueue.main.async {
       MainActor.assumeIsolated {
         self.replayVideoQuality = config.videoQuality
-        let recorder = self.recorder ?? ReplayRecorder()
+        let recorder = self.recorder ?? ReplayRecorder(paces: self.store.map(PaceStore.init))
         self.recorder = recorder
         recorder.start(config)
       }
     }
   }
 
-  /// How the screenshot and the replay mark maps, web views and video players (colors as 0xAARRGGBB).
+  /// How the screenshot and the replay mark maps, web views and video players (colors as 0xAARRGGBB). An
+  /// empty `text` says that the SDK is off: nothing of it looks at the app from then on.
   @objc public func setNativeViewMark(
     _ veil: Double, edge: Double, label: Double, labelBackground: Double, text: String
   ) {
@@ -122,11 +154,20 @@ public final class NabrilaNative: NSObject {
       veil: Self.safeUInt32(veil), edge: Self.safeUInt32(edge),
       label: Self.safeUInt32(label),
       labelBackground: Self.safeUInt32(labelBackground), text: text)
-    DispatchQueue.main.async { MainActor.assumeIsolated { ScreenCapture.nativeMark = mark } }
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated {
+        ScreenCapture.nativeMark = text.isEmpty ? nil : mark
+        text.isEmpty ? MaskWatcher.shared.stop() : MaskWatcher.shared.start()
+      }
+    }
   }
 
   @objc public func stopReplay() {
     DispatchQueue.main.async { MainActor.assumeIsolated { self.recorder?.stop() } }
+  }
+
+  @objc public func replayAnswered() {
+    DispatchQueue.main.async { MainActor.assumeIsolated { self.recorder?.answered() } }
   }
 
   @objc public func releaseAttachment(_ ref: String, done: @escaping NabrilaDone) {

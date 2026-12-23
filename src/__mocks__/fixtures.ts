@@ -36,6 +36,7 @@ export function fakeNative(overrides: Partial<Record<keyof Spec, unknown>> = {})
     stopShake: jest.fn(),
     takeReplay: jest.fn(async () => ({ ref: '', bytes: 0, metaJson: '{}' })),
     setNativeViewMark: jest.fn(),
+    replayAnswered: jest.fn(),
     releaseAttachment: jest.fn(async () => undefined),
     sealToOutbox: jest.fn(async (request: Parameters<Spec['sealToOutbox']>[0]) => {
       seals.push(request);

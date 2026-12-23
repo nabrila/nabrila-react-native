@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
 import java.util.zip.GZIPInputStream
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -108,6 +109,23 @@ class AdversarialAuditTest {
     error("parity.json not found")
   }
 
+  private fun signals(raw: JSONObject) = Signals(
+    lowMemory = raw.getBoolean("lowMemory"),
+    powerSave = raw.getBoolean("powerSave"),
+    thermal = raw.getInt("thermal"),
+    freeDiskBytes = if (raw.isNull("freeDiskBytes")) null else raw.getLong("freeDiskBytes"),
+  )
+
+  private fun pace(raw: JSONObject?) = raw?.let { Pace(it.getInt("step"), it.getInt("patience")) }
+
+  /** JSON as lists and maps with its numbers all alike, to compare it whole. */
+  private fun plain(value: Any?): Any? = when (value) {
+    is JSONObject -> value.keys().asSequence().associateWith { plain(value.get(it)) }
+    is JSONArray -> (0 until value.length()).map { plain(value.get(it)) }
+    is Number -> value.toDouble()
+    else -> value
+  }
+
   @Test
   fun sharedParityVectorsMatchReplayGovernorPackerAndStorageNames() {
     val parity = loadParity()
@@ -118,22 +136,49 @@ class AdversarialAuditTest {
       val c = govCases.getJSONObject(i)
       val name = c.getString("name")
       val gov = ReplayGovernor(baseIntervalMs = c.getLong("baseIntervalMs"))
+      gov.begin(PhoneClass.valueOf(c.getString("phone").uppercase()), pace(c.optJSONObject("last")))
+      val during = c.optJSONObject("during")?.let(::signals) ?: Signals()
       val captures = c.getJSONArray("captures")
-      for (j in 0 until captures.length()) gov.captured(captures.getDouble(j))
-      val sig = c.getJSONObject("signals")
-      val mode = gov.mode(
-        Signals(
-          lowMemory = sig.getBoolean("lowMemory"),
-          powerSave = sig.getBoolean("powerSave"),
-          thermal = sig.getInt("thermal"),
-          freeDiskBytes = if (sig.isNull("freeDiskBytes")) null else sig.getLong("freeDiskBytes"),
-        ),
-      )
+      for (j in 0 until captures.length()) {
+        val capture = captures.getJSONObject(j)
+        repeat(capture.getInt("times")) {
+          val full = gov.mode(Signals()).scale == 1.0 && capture.has("fullMs")
+          gov.captured(capture.getDouble(if (full) "fullMs" else "ms"), during)
+        }
+      }
+      val mode = gov.mode(signals(c.getJSONObject("signals")))
       val exp = c.getJSONObject("expect")
+      assertEquals(name, if (exp.isNull("why")) null else exp.getString("why"), mode.why?.name?.lowercase())
+      assertEquals(name, if (exp.isNull("tookMs")) null else exp.getInt("tookMs"), mode.tookMs)
+      assertEquals(name, pace(exp.optJSONObject("pace")), gov.pace)
       assertEquals(name, exp.getDouble("scale"), mode.scale, 1e-9)
       assertEquals(name, exp.getLong("intervalMs"), mode.intervalMs)
       assertEquals(name, exp.getBoolean("paused"), mode.paused)
       assertEquals(name, exp.getBoolean("videoAllowed"), mode.videoAllowed)
+    }
+
+    // PaceLog shared vectors
+    val paceCases = parity.getJSONArray("replayPace")
+    for (i in 0 until paceCases.length()) {
+      val c = paceCases.getJSONObject(i)
+      val log = PaceLog()
+      val changes = c.getJSONArray("changes")
+      for (j in 0 until changes.length()) {
+        val change = changes.getJSONObject(j)
+        val why = if (change.isNull("why")) null else PaceReason.valueOf(change.getString("why").uppercase())
+        val took = if (change.isNull("tookMs")) null else change.getInt("tookMs")
+        val paused = change.getBoolean("paused")
+        log.note(
+          change.getLong("atMs"),
+          ReplayMode(change.getDouble("scale"), change.getLong("intervalMs"), paused, true, why, took),
+        )
+      }
+      val told = log.json(c.getLong("originMs"), c.getLong("fromMs"), c.getLong("untilMs"))
+      if (c.isNull("expect")) {
+        assertEquals(c.getString("name"), null, told)
+      } else {
+        assertEquals(c.getString("name"), plain(c.getJSONArray("expect")), plain(JSONArray(told)))
+      }
     }
 
     // ReplayPacker shared vectors

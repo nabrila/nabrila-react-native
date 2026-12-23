@@ -74,23 +74,24 @@ class FrameReuseTest {
 
   @Test
   fun mainCostIsReportedOnceWhateverComesFirst() {
-    val seen = ArrayList<Long>()
+    val seen = ArrayList<Double>()
     val a = MainCost { seen.add(it) }
     a.succeeded()
     assertTrue(seen.isEmpty())
-    a.measured(7)
-    a.measured(9)
+    a.measured(7.0)
+    a.measured(9.0)
     a.succeeded()
-    assertEquals(listOf(7L), seen)
+    assertEquals(listOf(7.0), seen)
 
     val b = MainCost { seen.add(it) }
-    b.measured(3)
-    assertEquals(listOf(7L), seen)
+    b.measured(3.0)
+    b.add(0.5)
+    assertEquals(listOf(7.0), seen)
     b.succeeded()
-    assertEquals(listOf(7L, 3L), seen)
+    assertEquals(listOf(7.0, 3.5), seen)
 
     val failed = MainCost { seen.add(it) }
-    failed.measured(1)
+    failed.measured(1.0)
     assertEquals(2, seen.size)
   }
 }

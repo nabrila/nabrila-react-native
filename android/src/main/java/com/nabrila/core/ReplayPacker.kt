@@ -1,12 +1,16 @@
 package com.nabrila.core
 
-/** One picture of the app, already masked and encoded. [atMs] is epoch milliseconds. */
+/**
+ * One picture of the app, already masked and encoded. [atMs] is epoch milliseconds. [changedAtMs] is
+ * when what the picture shows appeared, up to a second before the picture; null when nobody can tell.
+ */
 internal class ReplayFrame(
   val atMs: Long,
   val bytes: ByteArray,
   val width: Int,
   val height: Int,
   val format: String = "jpeg",
+  val changedAtMs: Long? = null,
 )
 
 /**
@@ -23,10 +27,15 @@ internal class ReplayBuffer(private val maxFrames: Int, private val maxBytes: In
    * shares the bytes of the frame it repeats. Returns false when it was dropped as a repeat.
    */
   fun add(frame: ReplayFrame, keep: Boolean = false): Boolean {
+    lastAtMs = frame.atMs
     val last = frames.lastOrNull()
     val same = last != null && last.bytes.contentEquals(frame.bytes)
     if (same && !keep) return false
-    val stored = if (same) ReplayFrame(frame.atMs, last!!.bytes, frame.width, frame.height, frame.format) else frame
+    val stored = if (same) {
+      ReplayFrame(frame.atMs, last!!.bytes, frame.width, frame.height, frame.format, frame.changedAtMs)
+    } else {
+      frame
+    }
     frames.addLast(stored)
     bytes += stored.bytes.size
     while (frames.isNotEmpty() && (frames.size > maxFrames || bytes > maxBytes)) {
@@ -39,9 +48,17 @@ internal class ReplayBuffer(private val maxFrames: Int, private val maxBytes: In
 
   val size get() = frames.size
 
+  /**
+   * When the app was last pictured, also when that picture was dropped as a repeat: up to then
+   * nothing had changed. Null before any.
+   */
+  var lastAtMs: Long? = null
+    private set
+
   fun clear() {
     frames.clear()
     bytes = 0
+    lastAtMs = null
   }
 }
 
@@ -64,6 +81,23 @@ internal object ReplayPacker {
       if (i > 0) t += (frame.atMs - frames[i - 1].atMs).coerceIn(1L, MAX_VIDEO_GAP_MS.toLong()).toInt()
       t
     }
+  }
+
+  /**
+   * What each picture may weigh in the video of a phone that only takes a bitrate, and the least that
+   * bitrate goes down to.
+   */
+  const val VIDEO_PICTURE_BYTES = 6000
+  const val MIN_VIDEO_BITRATE = 40_000
+
+  /**
+   * Bits per second for a video with a picture at each of [times]. A bitrate spends by the second, so
+   * a burst would share what one picture needs. Same as `videoBitrate` in Dart.
+   */
+  fun videoBitrate(times: List<Int>): Int {
+    val last = times.lastOrNull() ?: return MIN_VIDEO_BITRATE
+    // The last picture stays for one more second.
+    return maxOf(MIN_VIDEO_BITRATE.toLong(), VIDEO_PICTURE_BYTES * 8L * times.size * 1000 / (last + 1000)).toInt()
   }
 
   /**
@@ -117,12 +151,16 @@ internal object ReplayPacker {
 
   /**
    * @param originMs where `tMs` counts from (the oldest event), epoch milliseconds.
+   * @param motion how the app moved between the frames, already JSON ([MotionLog.json]).
+   * @param pace when something held the replay back and why, already JSON ([PaceLog.json]).
    * @param encode JPEG frames at times (ms from the first) → MP4 bytes, or null/throws when it cannot.
    */
   fun pack(
     frames: List<ReplayFrame>,
     originMs: Long,
     budget: Int,
+    motion: String? = null,
+    pace: String? = null,
     encode: (jpegs: List<ByteArray>, times: List<Int>, width: Int, height: Int) -> ByteArray?,
   ): PackedReplay? {
     if (frames.isEmpty() || budget <= 0) return null
@@ -140,11 +178,14 @@ internal object ReplayPacker {
     }
     // Some encoders ignore the quality asked for; a video heavier than its own frames is not worth it.
     if (video != null && video.bytes.size.toLong() > run.sumOf { it.bytes.size.toLong() }) video = null
+    val more = (motion?.let { ""","motion":$it""" } ?: "") + (pace?.let { ""","pace":$it""" } ?: "")
+    // When what the picture shows appeared, only when somebody knows.
+    fun changed(f: ReplayFrame) = f.changedAtMs?.let { ""","cMs":${maxOf(0L, it - originMs)}""" } ?: ""
     if (video != null) {
       val points = run.indices.joinToString(",") { i ->
-        """{"tMs":${maxOf(0L, run[i].atMs - originMs)},"vMs":${video.times[i]}}"""
+        """{"tMs":${maxOf(0L, run[i].atMs - originMs)},"vMs":${video.times[i]}${changed(run[i])}}"""
       }
-      val meta = """{"format":"mp4","bytes":${video.bytes.size},"width":${video.width},"height":${video.height},"frames":[$points]}"""
+      val meta = """{"format":"mp4","bytes":${video.bytes.size},"width":${video.width},"height":${video.height},"frames":[$points]$more}"""
       return PackedReplay(video.bytes, meta, true)
     }
     val kept = framesWithin(frames, budget)
@@ -156,9 +197,9 @@ internal object ReplayPacker {
       at += f.bytes.size
     }
     val points = kept.joinToString(",") { f ->
-      """{"tMs":${maxOf(0L, f.atMs - originMs)},"bytes":${f.bytes.size},"format":${jsonString(f.format)},"width":${f.width},"height":${f.height}}"""
+      """{"tMs":${maxOf(0L, f.atMs - originMs)}${changed(f)},"bytes":${f.bytes.size},"format":${jsonString(f.format)},"width":${f.width},"height":${f.height}}"""
     }
-    return PackedReplay(blob, """{"format":"images","frames":[$points]}""", false)
+    return PackedReplay(blob, """{"format":"images","frames":[$points]$more}""", false)
   }
 
   private fun jsonString(value: String): String {

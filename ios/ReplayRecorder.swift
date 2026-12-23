@@ -4,49 +4,92 @@ import UIKit
 struct ReplayConfig {
   var frameIntervalMs = 1000.0
   var maxFrames = 120
-  var maxMemoryBytes = 4_000_000
-  var maxSide = 960.0
+  var maxMemoryBytes = 6_000_000
+  var maxSide = 1440.0
   var imageQuality = 45.0
   var videoQuality = 0.5
   var maskAllText = false
   var maskAllImages = false
+
+  var masks: MaskOptions { MaskOptions(text: maskAllText, images: maskAllImages) }
 }
 
 /// Keeps the last moments of the app as small masked JPEGs, in memory. It copies the app's own
 /// window (`drawHierarchy`, through `ScreenCapture`), so the phone asks for no permission and
 /// nothing outside the app is seen. A picture is taken once per interval while the app is active, and
-/// a picture that repeats the last one is dropped, so an idle app stores nothing. Masks are painted on
-/// the copy, never on screen. Frames never touch the disk or the network until a report takes them.
+/// a picture that repeats the last one is dropped, so an idle app stores nothing. Something that moves
+/// (`motion`) asks for more, within `ReplayPace`. Masks are painted on the copy, never on screen.
+/// Frames never touch the disk or the network until a report takes them.
 ///
 /// `start`, `stop`, `pause` and `resume` run on the main thread; the frames are read from any thread.
 @MainActor
 final class ReplayRecorder {
+  /// Pictures are never above this density: past it they weigh more and show nothing else.
+  static let mostDensity: CGFloat = 1.5
+
   private var config: ReplayConfig?
   private var timer: Timer?
+  /// The next picture that something asked for.
+  private var extra: Timer?
+  private var pace = ReplayPace()
+  /// How the app moves between two pictures.
+  let motion = ReplayMotion()
+  private let copier = WindowCopier()
   private var paused = false
   private var busy = false
-  /// The rule for a phone that struggles (T-52): `tick` feeds it the time of each capture.
-  private var governor = ReplayGovernor()
+  private var hold = TransitionHold(stepMs: 100, limitMs: 1500)
+  private var retryPending = false
+  /// Whether the last frame of a still screen had something hidden.
+  private var settledHadMasks = false
+  /// Ticks that took no frame because of what was on screen: one moving, a menu, a key that is lit.
+  private(set) var skippedFrozen = 0
+  /// The rule for a phone that struggles: `took` tells it what each capture cost.
+  private var adaptation: ReplayAdaptation?
+  /// Where what that rule learns about the phone is kept, if anywhere.
+  private let paces: PaceStore?
+  private var leaving: NSObjectProtocol?
   private var currentIntervalMs = 1000
-  private let signals = SignalsCache()
-  private var signalsAt = Date.distantPast
   private let store = ReplayStore()
   private let encodeQueue = DispatchQueue(label: "com.nabrila.replay.jpeg", qos: .utility)
 
   var running: Bool { config != nil }
 
+  init(paces: PaceStore? = nil) { self.paces = paces }
+
+  /// When something held the replay back since it started, for the report.
+  var held: PaceLog? { adaptation?.held }
+
   /// Safe to repeat: a second start while running changes nothing.
   func start(_ options: ReplayConfig) {
     if config != nil { return }
     config = options
+    MaskWatcher.shared.start()
     store.reset(ReplayBuffer(maxFrames: options.maxFrames, maxBytes: options.maxMemoryBytes))
     paused = false
-    // A smaller picture costs `drawHierarchy` the same (it converts the whole screen at its own
-    // scale), so a slow phone gets fewer frames, not smaller ones.
-    governor = ReplayGovernor(baseIntervalMs: Int(max(options.frameIntervalMs, 100)), sizeLowersCost: false)
-    signals.set(Signals())
-    signalsAt = .distantPast
-    schedule(intervalMs: Int(max(options.frameIntervalMs, 100)))
+    hold.clear()
+    settledHadMasks = false
+    copier.restart()
+    let interval = Int(max(options.frameIntervalMs, 100))
+    adaptation = ReplayAdaptation(intervalMs: interval, paces: paces, queue: encodeQueue) {
+      DeviceSignals.read(directory: FileManager.default.temporaryDirectory)
+    }
+    pace = ReplayPace(intervalMs: interval)
+    leaving = NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
+    ) { [weak self] _ in MainActor.assumeIsolated { self?.adaptation?.save() } }
+    schedule(intervalMs: interval)
+    motion.settled = { [weak self] in self?.wish(for: \.unseen) }
+    motion.tapped = { [weak self] in
+      self?.pace.idle = false
+      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ReplayPace.afterTapMs)) {
+        MainActor.assumeIsolated { self?.wish(for: \.tapped) }
+      }
+    }
+    motion.scrolled = { [weak self] far in
+      guard let self, let mode = self.adaptation?.mode, far >= self.pace.listStep(mode) else { return }
+      self.wish(for: \.unseen)
+    }
+    motion.start(options.masks)
   }
 
   private func schedule(intervalMs: Int) {
@@ -63,27 +106,37 @@ final class ReplayRecorder {
   /// Whether a video may be written with the phone as `fresh` says: with little free disk the
   /// report goes without one.
   func videoAllowed(_ fresh: Signals) -> Bool {
-    signals.set(fresh)
-    return governor.mode(fresh).videoAllowed
+    adaptation?.heard(fresh)
+    return adaptation?.mode.videoAllowed ?? true
   }
 
   func stop() {
+    adaptation?.save()
+    adaptation = nil
+    leaving.map(NotificationCenter.default.removeObserver)
+    leaving = nil
     timer?.invalidate()
     timer = nil
+    extra?.invalidate()
+    extra = nil
     config = nil
     store.reset(nil)
+    motion.clear()
+    copier.rest()
   }
 
   /// The main-thread half of taking one frame right now, to be kept even when it repeats the last
   /// one: the moment the report was opened. Without it an app that did not change on screen would
   /// end with a single frame, and a video needs two (the Flutter SDK keeps a frame at every tap for
-  /// the same reason). The caller must then call `keep` off the main thread, before `snapshot()`.
-  func captureNow() -> PendingCapture? {
+  /// the same reason). `done` gets nil while a screen is moving. The caller must then call `keep`
+  /// off the main thread, before `snapshot()`.
+  func captureNow(_ done: @escaping @MainActor (PendingCapture?) -> Void) {
     let generation = store.currentGeneration()
-    guard let options = config, let pending = snapshot(options, scale: governor.mode(signals.get()).scale) else {
-      return nil
+    guard let options = config, !ScreenCapture.isMoving else { return done(nil) }
+    snapshot(options, scale: adaptation?.mode.scale ?? 1, waits: false) { taken in
+      guard let shot = try? taken.get(), !ScreenCapture.isMoving else { return done(nil) }
+      done(PendingCapture(shot: shot, quality: CGFloat(options.imageQuality / 100), generation: generation))
     }
-    return PendingCapture(shot: pending, quality: CGFloat(options.imageQuality / 100), generation: generation)
   }
 
   /// The other half: masks, luma and JPEG on `encodeQueue`, and the frame added with `keep`. The
@@ -91,123 +144,168 @@ final class ReplayRecorder {
   /// this one. It blocks until the frame is in the store, so `snapshot()` right after sees it. Never
   /// call it on the main thread or from `encodeQueue`; the work on that queue never waits on main.
   nonisolated func keep(_ capture: PendingCapture) {
-    let store = self.store
-    encodeQueue.sync {
-      let picture = capture.shot.finish()
-      guard let cg = picture.cgImage, let jpeg = picture.jpegData(compressionQuality: capture.quality) else { return }
-      store.add(
-        ReplayFrame(atMs: Int(Date().timeIntervalSince1970 * 1000), bytes: jpeg, width: cg.width, height: cg.height),
-        generation: capture.generation,
-        keep: true)
-    }
+    _ = encodeQueue.sync { store.encode(capture, keep: true) }
   }
 
   /// Stops taking frames (while a report is open) and keeps them.
-  func pause() { paused = true }
-  func resume() { paused = false }
+  func pause() {
+    paused = true
+    motion.rest()
+    copier.rest()
+    adaptation?.save()
+  }
+
+  func resume() {
+    paused = false
+    if let config { motion.start(config.masks) }
+  }
+
+  /// The network just answered the app: what it draws next is worth a picture.
+  func answered() {
+    guard config != nil, !paused else { return }
+    pace.answered(nowMs: uptimeMs())
+    // The one that is being taken says first whether anything changed.
+    if !busy { wishForNews() }
+  }
 
   nonisolated func snapshot() -> [ReplayFrame] { store.frames() }
 
-  private func tick() {
-    guard let options = config, !paused, !busy, UIApplication.shared.applicationState == .active else { return }
-    let mode = governor.mode(signals.get())
+  fileprivate func tick() {
+    guard let options = config, let adaptation, !paused, !busy, UIApplication.shared.applicationState == .active
+    else { return }
+    let mode = adaptation.mode
     if mode.intervalMs != currentIntervalMs { schedule(intervalMs: mode.intervalMs) }
-    readSignalsIfDue()
-    if mode.paused { return }
-    let startedAt = DispatchTime.now()
-    // Only the window copy runs here; the masks, the luma and the JPEG are made on `encodeQueue`.
-    guard let pending = snapshot(options, scale: mode.scale) else { return }
-    // What the capture cost the main thread is what the app felt: the governor sees it.
-    governor.captured(Double(DispatchTime.now().uptimeNanoseconds - startedAt.uptimeNanoseconds) / 1e6)
+    adaptation.refreshIfDue()
+    if mode.paused {
+      copier.rest()
+      return motion.rest()
+    }
+    motion.start(options.masks)
+    let wait = pace.waitMs(nowMs: uptimeMs(), mode: mode)
+    if wait > 0 { return wish(afterMs: wait) }
+    let moving = ScreenCapture.isMoving
+    if !moving {
+      hold.clear()
+    } else if let delay = hold.retry(nowMs: uptimeMs()) {
+      skippedFrozen += 1
+      return retry(afterMs: delay)
+    }
     busy = true
-    let quality = CGFloat(options.imageQuality / 100)
-    let store = self.store
+    pace.began(nowMs: uptimeMs())
+    // The one that something asked for is this one.
+    extra?.invalidate()
+    extra = nil
+    // The one that comes with the interval counts from this one.
+    timer?.fireDate = Date(timeIntervalSinceNow: Double(mode.intervalMs) / 1000)
     let generation = store.currentGeneration()
+    // Only the window copy runs here; the masks, the luma and the JPEG are made on `encodeQueue`.
+    snapshot(options, scale: mode.scale, waits: true) { [weak self] taken in
+      self?.took(taken, options: options, generation: generation, moving: moving)
+    }
+  }
+
+  private func took(
+    _ taken: Result<PendingShot, Error>, options: ReplayConfig, generation: Int, moving: Bool
+  ) {
+    busy = false
+    guard config != nil, !paused else { return }
+    if case .failure(let reason as NotYet) = taken {
+      // What it was for is still wanted.
+      skippedFrozen += 1
+      pace.missed()
+      return retry(afterMs: reason.lookAgainMs)
+    }
+    guard let pending = try? taken.get() else { return }
+    // What the capture cost the main thread is what the app felt. The governor asks what one usually
+    // costs, so it hears nothing of a way of copying that is only being tried.
+    pace.cost(pending.mainMs)
+    if copier.choice.tells(pending.copy.way) { adaptation?.captured(pending.mainMs) }
+    // A transition may have started between the first reading and the copy.
+    if !moving && ScreenCapture.isMoving {
+      skippedFrozen += 1
+      return retry(afterMs: hold.retry(nowMs: uptimeMs()) ?? hold.stepMs)
+    }
+    // A transition that never ends must not stop the replay of a screen with nothing to hide, but
+    // no picture is better than a leak: none while something is, or was, hidden.
+    if !moving {
+      settledHadMasks = !pending.boxes.isEmpty
+    } else if settledHadMasks || !pending.boxes.isEmpty {
+      skippedFrozen += 1
+      return
+    }
+    if let mode = adaptation?.mode { pace.taken(mode: mode) }
+    busy = true
+    let capture = PendingCapture(shot: pending, quality: CGFloat(options.imageQuality / 100), generation: generation)
+    let store = self.store
     encodeQueue.async { [weak self] in
-      defer { DispatchQueue.main.async { MainActor.assumeIsolated { self?.busy = false } } }
-      let picture = pending.finish()
-      guard let cg = picture.cgImage, let jpeg = picture.jpegData(compressionQuality: quality) else { return }
-      store.add(
-        ReplayFrame(
-          atMs: Int(Date().timeIntervalSince1970 * 1000), bytes: jpeg, width: cg.width, height: cg.height),
-        generation: generation)
+      let repeated = store.encode(capture) == false
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          self?.busy = false
+          self?.pace.stored(repeated: repeated)
+          self?.wishForNews()
+        }
+      }
     }
   }
 }
 
 extension ReplayRecorder {
-  /// The system is asked every few seconds and off the main thread, never on every frame.
-  fileprivate func readSignalsIfDue() {
-    guard abs(Date().timeIntervalSince(signalsAt)) >= 10 else { return }
-    signalsAt = Date()
-    let cache = signals
-    encodeQueue.async { cache.set(DeviceSignals.read(directory: FileManager.default.temporaryDirectory)) }
+  /// What the network answered is worth a picture, once the app has had the time to show it.
+  fileprivate func wishForNews() {
+    guard let mode = adaptation?.mode, let ms = pace.newsInMs(nowMs: uptimeMs(), mode: mode) else { return }
+    wish(afterMs: ms)
   }
 
-  /// The window now, not yet masked (`PendingShot.finish` does that, on any queue). Never above
-  /// 1x: the replay needs the layout, not the sharpness.
-  fileprivate func snapshot(_ options: ReplayConfig, scale: Double) -> PendingShot? {
-    try? ScreenCapture.snapshot(
-      maxSide: max(CGFloat(options.maxSide * scale), 120), maxScale: 1,
-      options: MaskOptions(text: options.maskAllText, images: options.maskAllImages))
-  }
-}
-
-/// A frame taken on the main thread and still to be masked and encoded (see `ReplayRecorder.keep`).
-struct PendingCapture: Sendable {
-  let shot: PendingShot
-  let quality: CGFloat
-  let generation: Int
-}
-
-/// The frames, behind a lock: the recorder adds from a queue and a report reads from another.
-final class ReplayStore: @unchecked Sendable {
-  private let lock = NSLock()
-  private var buffer: ReplayBuffer?
-  /// Incremented on every reset so an in-flight JPEG encode from an earlier session is dropped.
-  private var generation = 0
-
-  func currentGeneration() -> Int {
-    lock.lock()
-    defer { lock.unlock() }
-    return generation
+  /// Something is worth a picture (see `ReplayPace`), as soon as its pace allows.
+  fileprivate func wish(for reason: WritableKeyPath<ReplayPace, Bool>) {
+    guard let mode = adaptation?.mode else { return }
+    pace[keyPath: reason] = true
+    wish(afterMs: pace.waitMs(nowMs: uptimeMs(), mode: mode))
   }
 
-  func reset(_ buffer: ReplayBuffer?) {
-    lock.lock()
-    defer { lock.unlock() }
-    generation &+= 1
-    self.buffer = buffer
+  fileprivate func wish(afterMs: Int) {
+    // The one that is tried again soon is for this too.
+    guard config != nil, !paused, !retryPending else { return }
+    let at = Date(timeIntervalSinceNow: Double(afterMs) / 1000)
+    // A list on the move asks at every frame, and the pace counts whole milliseconds.
+    if let extra, extra.isValid, extra.fireDate <= at + 0.002 { return }
+    extra?.invalidate()
+    let timer = Timer(fire: at, interval: 0, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        self.extra = nil
+        self.busy ? self.wish(afterMs: 50) : self.tick()
+      }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    extra = timer
   }
 
-  func add(_ frame: ReplayFrame, generation expected: Int, keep: Bool = false) {
-    lock.lock()
-    defer { lock.unlock() }
-    guard generation == expected else { return }
-    buffer?.add(frame, keep: keep)
+  /// The next frame as soon as the screen is still, not a whole interval later.
+  fileprivate func retry(afterMs: Int) {
+    if retryPending { return }
+    retryPending = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(afterMs)) { [weak self] in
+      MainActor.assumeIsolated {
+        self?.retryPending = false
+        self?.tick()
+      }
+    }
   }
 
-  func frames() -> [ReplayFrame] {
-    lock.lock()
-    defer { lock.unlock() }
-    return buffer?.frames ?? []
-  }
-}
-
-/// The last signals read, behind a lock: a queue writes them and the main thread reads them.
-final class SignalsCache: @unchecked Sendable {
-  private let lock = NSLock()
-  private var value = Signals()
-
-  func set(_ signals: Signals) {
-    lock.lock()
-    defer { lock.unlock() }
-    value = signals
-  }
-
-  func get() -> Signals {
-    lock.lock()
-    defer { lock.unlock() }
-    return value
+  /// The window in a moment, not yet masked (`PendingShot.finish` does that, on any queue).
+  fileprivate func snapshot(
+    _ options: ReplayConfig, scale: Double, waits: Bool,
+    done: @escaping @MainActor (Result<PendingShot, Error>) -> Void
+  ) {
+    ScreenCapture.snapshotSoon(
+      maxSide: max(CGFloat(options.maxSide * scale), 120), maxScale: Self.mostDensity, options: options.masks,
+      motion: motion, copier: copier, waits: waits
+    ) { [weak self] taken in
+      // Told to rest while this one waited to be copied: nobody else would give its memory back.
+      if let self, self.paused || self.config == nil || self.adaptation?.mode.paused == true { self.copier.rest() }
+      done(taken)
+    }
   }
 }

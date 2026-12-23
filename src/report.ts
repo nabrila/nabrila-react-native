@@ -8,6 +8,7 @@ import {
   type AppInfo,
   type Attachment,
   type DeviceInfo,
+  type ManifestInput,
   type ReplayTake,
   type PendingReport,
   type Screenshot,
@@ -90,6 +91,7 @@ export type EventsSnapshot = {
 export function freezeEvents(runtime: NabrilaRuntime): EventsSnapshot {
   const events = new EventBuffer(runtime.buffer.capacity);
   for (const event of runtime.buffer.snapshot()) events.add(event);
+  for (const event of runtime.unanswered(runtime.now())) events.add(event);
   return {
     events,
     capturedAt: runtime.deps.ports.clock(),
@@ -127,7 +129,10 @@ export async function sealCaptured(
 ): Promise<PendingReport> {
   const { ports } = runtime.deps;
   const device = (await orNull(() => ports.device.info())) ?? fallbackDevice();
-  const manifest = buildManifestFor(runtime, input, await appInfo(runtime), device, snapshot);
+  const manifest = buildManifest({
+    ...manifestInput(runtime, input, await appInfo(runtime), device, snapshot),
+    origin: captured.replay?.originMs,
+  });
   return runtime.delivery.keep((name) =>
     ports.seal.sealToOutbox(
       sealRequestFor({
@@ -153,8 +158,13 @@ export async function sendReport(
   let captured: Captured = { png: null, replay: null };
   let pending: PendingReport | null = null;
   try {
+    // What happened up to now, with the requests that nobody has answered yet.
+    const snapshot = freezeEvents(runtime);
     captured = await captureForReport(runtime);
-    pending = await sealCaptured(runtime, input, captured);
+    pending = await sealCaptured(runtime, input, captured, snapshot);
+    // It is all in the envelope now, and a replay stays paused while its take is held.
+    releaseCaptured(runtime, captured);
+    captured = { png: null, replay: null };
     return await runtime.delivery.deliver(pending);
   } catch (error) {
     return failureOf(error);
@@ -164,14 +174,14 @@ export async function sendReport(
   }
 }
 
-function buildManifestFor(
+function manifestInput(
   runtime: NabrilaRuntime,
   input: ReportInput,
   app: AppInfo,
   device: DeviceInfo,
   snapshot?: EventsSnapshot
-) {
-  return buildManifest({
+): ManifestInput {
+  return {
     capturedAt: snapshot?.capturedAt ?? runtime.deps.ports.clock(),
     note: input.note ?? '',
     app,
@@ -181,7 +191,7 @@ function buildManifestFor(
     kind: input.kind ?? null,
     element: input.element ?? null,
     context: snapshot?.context ?? runtime.context,
-  });
+  };
 }
 
 export function failureOf(error: unknown): OpenResult {

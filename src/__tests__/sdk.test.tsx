@@ -8,7 +8,7 @@ import { Nabrila } from '../Nabrila';
 import { NabrilaScope } from '../NabrilaScope';
 import { createNativePorts, NativeError } from '../native-ports';
 import { NabrilaRuntime } from '../runtime';
-import { sendReport } from '../report';
+import { freezeEvents, sendReport } from '../report';
 import type { Spec } from '../NativeNabrila';
 
 let mockCurrent: Spec = fakeNative().native;
@@ -68,6 +68,73 @@ describe('Nabrila.start', () => {
     );
     expect(screen.getByLabelText('Report a bug')).toBeTruthy();
     expect(screen.getByText('app')).toBeTruthy();
+  });
+
+  it('tells the recorder that the network answered, unless its native build is older', () => {
+    const { native } = fakeNative();
+    mockCurrent = native;
+    const answered = jest.mocked(native.replayAnswered);
+    const { warn } = console;
+    Nabrila.start(KEY);
+    const runtime = NabrilaRuntime.current!;
+    const answer = () =>
+      runtime.recordHttp({
+        session: runtime.session,
+        method: 'POST',
+        url: 'https://api.test/pay',
+        statusCode: 402,
+        durationMs: 900,
+        reqBytes: null,
+        resBytes: null,
+        reqHeaders: {},
+        resHeaders: {},
+        reqBody: null,
+        resBody: null,
+      });
+    answer();
+    expect(answered).toHaveBeenCalledTimes(1);
+    delete (native as Partial<Spec>).replayAnswered;
+    answer();
+    expect(runtime.buffer.snapshot().filter((event) => event.kind === 'http')).toHaveLength(2);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('tells the requests that somebody is still waiting for, and only in the report', () => {
+    mockCurrent = fakeNative().native;
+    Nabrila.start(KEY);
+    const runtime = NabrilaRuntime.current!;
+    const now = runtime.now();
+    const call = { session: runtime.session, method: 'GET', at: now - 8000 };
+    runtime.onTheWay.add({ ...call, url: 'https://api.test/orders?token=abc' });
+    const requests = () =>
+      freezeEvents(runtime)
+        .events.snapshot()
+        .filter((event) => event.kind === 'http');
+    const [told, ...rest] = requests();
+    expect(rest).toEqual([]);
+    expect(told?.fields).toMatchObject({
+      method: 'GET',
+      sanitizedUrl: 'https://api.test/orders?token=[REDACTED]',
+      pending: true,
+    });
+    expect(told?.fields).not.toHaveProperty('statusCode');
+    expect(told?.fields.durationMs).toBeGreaterThanOrEqual(8000);
+    expect(runtime.buffer.snapshot().filter((event) => event.kind === 'http')).toEqual([]);
+    // Nothing of the person before is told to the next one.
+    runtime.clearSession();
+    expect(requests()).toEqual([]);
+  });
+
+  it('times what happens with the clock of the pictures, also after the phone slept', () => {
+    let now = Date.now();
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    mockCurrent = fakeNative().native;
+    Nabrila.start(KEY);
+    const runtime = NabrilaRuntime.current!;
+    // On Android `performance.now` does not count these ten minutes.
+    now += 10 * 60_000;
+    runtime.recordLog('info', 'back from the lock screen');
+    expect(runtime.buffer.snapshot().at(-1)?.at).toBe(now);
   });
 
   it('is idempotent and chains the console', async () => {
@@ -171,6 +238,23 @@ describe('the report pipeline', () => {
     expect((await NabrilaRuntime.current?.sent.list())?.map((r) => r.id)).toEqual(['rep_1']);
   });
 
+  it('counts the events from where the replay began, so they match its pictures', async () => {
+    const fake = fakeNative({
+      takeReplay: async (_budget: number, firstEvent: number) => ({
+        ref: 'replay-1',
+        bytes: 9,
+        metaJson: '{"format":"mp4","frames":[]}',
+        originMs: firstEvent - 4000,
+      }),
+    });
+    mockCurrent = fake.native;
+    Nabrila.start(KEY);
+    console.log('the first thing that happened');
+    expect(await Nabrila.open()).toMatchObject({ kind: 'sent' });
+    const parsed = parseManifest(manifestOf(fake.seals[0]?.manifestJson ?? '{}'));
+    expect(parsed?.events[0]).toMatchObject({ kind: 'log', tMs: 4000 });
+  });
+
   it('shares one flow between two open() calls', async () => {
     const fake = fakeNative();
     mockCurrent = fake.native;
@@ -192,6 +276,31 @@ describe('the report pipeline', () => {
     expect(result.kind).toBe('sent');
     expect(fake.seals[0]).toMatchObject({ pngRef: '', replayRef: '' });
     expect(parseManifest(manifestOf(fake.seals[0]?.manifestJson ?? '{}'))).not.toBeNull();
+  });
+
+  it('sends at once what still waits for an answer, and lets go of the screen before the upload', async () => {
+    const done: string[] = [];
+    const fake = fakeNative();
+    const { releaseAttachment, upload } = fake.native;
+    const runtime = makeRuntime({
+      ...fake.native,
+      releaseAttachment: (ref: string) => {
+        done.push(`release ${ref}`);
+        return releaseAttachment(ref);
+      },
+      upload: (request: Parameters<Spec['upload']>[0]) => {
+        if (request.method === 'POST') done.push('upload');
+        return upload(request);
+      },
+    });
+    const call = { session: runtime.session, method: 'GET', at: runtime.now() - 8000 };
+    runtime.onTheWay.add({ ...call, url: 'https://api.test/orders' });
+    expect(await sendReport(runtime)).toMatchObject({ kind: 'sent' });
+    const parsed = parseManifest(manifestOf(fake.seals[0]?.manifestJson ?? '{}'));
+    expect(parsed?.events).toMatchObject([
+      { kind: 'http', sanitizedUrl: 'https://api.test/orders', pending: true },
+    ]);
+    expect(done).toEqual(['release png-1', 'upload']);
   });
 
   it('answers a refusal for size as tooLarge and keeps nothing', async () => {

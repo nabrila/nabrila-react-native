@@ -6,6 +6,7 @@ import { fakeNative } from '../__mocks__/fixtures';
 import { installConsoleHook } from '../hooks/console';
 import { installErrorHook } from '../hooks/errors';
 import { installExpoFetchHook, type ExpoFetchModuleLike } from '../hooks/expo-fetch';
+import { CallsOnTheWay } from '../hooks/waiting';
 import type { HttpCall } from '../hooks/xhr';
 import { stop } from '../lifecycle';
 import { Nabrila } from '../Nabrila';
@@ -122,6 +123,24 @@ describe('Expo fetch is watched at its native request, not at fetch', () => {
     expect(module.NativeRequest).toBe(NativeRequest);
     await appFetch('https://api.test/after');
     expect(record).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows a call until its answer comes, or its error', async () => {
+    for (const fail of [false, true]) {
+      const { module, appFetch } = fakeExpo(200, fail);
+      const onTheWay = new CallsOnTheWay();
+      installExpoFetchHook(
+        { record: jest.fn(), onTheWay, now: () => 0, session: () => 1, captureBodies: false },
+        module
+      );
+      const answer = appFetch('https://api.test/orders');
+      expect(onTheWay.waiting(3000)).toMatchObject([
+        { call: { method: 'GET', url: 'https://api.test/orders', at: 0 }, status: null },
+      ]);
+      await answer.catch(() => null);
+      await Promise.resolve();
+      expect(onTheWay.waiting(3000)).toEqual([]);
+    }
   });
 
   it('records a failed call with no status and the app still gets its error', async () => {
