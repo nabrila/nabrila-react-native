@@ -18,6 +18,8 @@ export type HttpCall = {
   resHeaders: Record<string, string>;
   reqBody: string | null;
   resBody: string | null;
+  /** `fetch` gets its answer as a blob, whose text is read apart: it comes later, or never. */
+  readBody?: (done: (text: string) => void) => void;
 };
 
 export type XhrHookOptions = {
@@ -38,6 +40,16 @@ type Pending = CallOnTheWay & {
   reqBytes: number | null;
   /** `send` ran: the next `loadend` closes this call. */
   sent: boolean;
+};
+
+type XhrTarget = {
+  status?: number;
+  responseType?: string;
+  responseText?: string;
+  response?: unknown;
+  getAllResponseHeaders?: () => string;
+  getResponseHeader?: (name: string) => string | null | undefined;
+  addEventListener?: (type: string, listener: () => void) => void;
 };
 
 type Proto = {
@@ -92,6 +104,31 @@ function parseHeaders(text: string | null | undefined): Record<string, string> {
     out[name] = name in out ? `${out[name]}, ${value}` : value;
   }
   return out;
+}
+
+type BlobLike = { size: number; slice: (start: number, end: number) => unknown };
+type Reader = { result: unknown; onload: (() => void) | null; readAsText: (blob: unknown) => void };
+
+const isBlob = (value: unknown): value is BlobLike =>
+  typeof value === 'object' &&
+  value !== null &&
+  typeof (value as BlobLike).size === 'number' &&
+  typeof (value as BlobLike).slice === 'function';
+
+/** The start of `blob` as text. It reads a view of its own: the app's blob stays as it was. */
+function readStart(blob: BlobLike, done: (text: string) => void): void {
+  const Reader = (globalThis as { FileReader?: new () => Reader }).FileReader;
+  if (!Reader) return;
+  const reader = new Reader();
+  const cut = blob.size > MAX_PREVIEW_BYTES;
+  const part = cut ? blob.slice(0, MAX_PREVIEW_BYTES) : blob;
+  reader.onload = () =>
+    guard(() => {
+      if (typeof reader.result !== 'string') return;
+      // The cut may fall inside a character.
+      done(cut ? reader.result.replace(/\uFFFD+$/, '') : reader.result);
+    }, undefined);
+  reader.readAsText(part);
 }
 
 const clipBytes = (text: string) => clip(text, MAX_PREVIEW_BYTES);
@@ -180,14 +217,7 @@ export function installXhrHook(
     ) {
       call.reqBody = clipBytes(body);
     }
-    const target = self as {
-      status?: number;
-      responseType?: string;
-      responseText?: string;
-      getAllResponseHeaders?: () => string;
-      getResponseHeader?: (name: string) => string | null | undefined;
-      addEventListener?: (type: string, listener: () => void) => void;
-    };
+    const target = self as XhrTarget;
     call.sent = true;
     call.soFar = () => ({
       status: statusOf(target),
@@ -208,15 +238,7 @@ export function installXhrHook(
     });
   }
 
-  function finish(
-    target: {
-      status?: number;
-      responseType?: string;
-      responseText?: string;
-      getAllResponseHeaders?: () => string;
-    },
-    call: Pending
-  ) {
+  function finish(target: XhrTarget, call: Pending) {
     const status = statusOf(target);
     const resHeaders =
       options.captureBodies || status !== null
@@ -239,6 +261,18 @@ export function installXhrHook(
         resBytes ??= utf8Length(text);
       }
     }
+    let readBody: HttpCall['readBody'];
+    if (
+      options.captureBodies &&
+      target.responseType === 'blob' &&
+      isTextContentType(resHeaders['content-type'])
+    ) {
+      const blob = target.response;
+      if (isBlob(blob) && blob.size > 0) {
+        resBytes ??= blob.size;
+        readBody = (done) => guard(() => readStart(blob, done), undefined);
+      }
+    }
     options.record({
       session: call.session,
       method: call.method,
@@ -251,6 +285,7 @@ export function installXhrHook(
       resHeaders,
       reqBody: call.reqBody,
       resBody,
+      readBody,
     });
   }
 

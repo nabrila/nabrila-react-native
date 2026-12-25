@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Dimensions, View, type GestureResponderEvent } from 'react-native';
 import { swipeWay, type RecordedEvent } from './core/index.ts';
 import { FLOATING_BUTTON_ID, FloatingButton } from './FloatingButton.tsx';
@@ -27,6 +27,7 @@ const pressing = new Map<string, { x: number; y: number; tap: RecordedEvent }>()
 export function recordTouch(event: GestureResponderEvent, runtime: NabrilaRuntime): void {
   guard(() => {
     const fiber = fiberOfEvent(event);
+    runtime.deps.performance?.touched(event.nativeEvent.timestamp);
     // Touches on the SDK's own button and banner are not the app's.
     if (isInsideNativeId(fiber, [FLOATING_BUTTON_ID, BANNER_ID])) return;
     const { hint, masked } = resolveTap(fiber);
@@ -44,7 +45,11 @@ export function recordTouch(event: GestureResponderEvent, runtime: NabrilaRuntim
 }
 
 /** The finger left, or a list `took` it: one that went some way was not tapping. */
-export function settleTouch(event: GestureResponderEvent, took: boolean): void {
+export function settleTouch(
+  event: GestureResponderEvent,
+  took: boolean,
+  runtime?: NabrilaRuntime
+): void {
   guard(() => {
     const { identifier, pageX, pageY } = event.nativeEvent;
     const press = pressing.get(String(identifier));
@@ -52,6 +57,7 @@ export function settleTouch(event: GestureResponderEvent, took: boolean): void {
     if (!press) return;
     const [dx, dy] = [pageX - press.x, pageY - press.y];
     if (Math.hypot(dx, dy) >= (took ? TAKEN : DRAG)) press.tap.swiped(swipeWay(dx, dy));
+    else if (!took) runtime?.deps.performance?.tapped(event.nativeEvent.timestamp);
   }, undefined);
 }
 
@@ -66,6 +72,8 @@ export function NabrilaScope({ children }: { children?: ReactNode }) {
   const on = runtime !== null;
   // While on, the flow has a place to show: `Nabrila.open()` looks for it.
   useEffect(() => (on ? flowHost.mount() : undefined), [on]);
+  // The app's first picture comes right after this.
+  useLayoutEffect(() => runtime?.deps.performance?.appMounted(), [runtime]);
   // Once the wrapper exists it stays, even if the SDK turns itself off later: taking it away
   // would remount the app's own tree and lose its state.
   const [wrapped, setWrapped] = useState(on);
@@ -78,7 +86,7 @@ export function NabrilaScope({ children }: { children?: ReactNode }) {
         style={{ flex: 1 }}
         collapsable={false}
         onTouchStartCapture={runtime ? (event) => recordTouch(event, runtime) : undefined}
-        onTouchEndCapture={runtime ? (event) => settleTouch(event, false) : undefined}
+        onTouchEndCapture={runtime ? (event) => settleTouch(event, false, runtime) : undefined}
         onTouchCancelCapture={runtime ? (event) => settleTouch(event, true) : undefined}
       >
         {children}
@@ -87,7 +95,7 @@ export function NabrilaScope({ children }: { children?: ReactNode }) {
             <FloatingButton onOpen={() => void requestOpen(runtime)} />
           </SdkBoundary>
         )}
-        {runtime === null || host.session ? null : (
+        {runtime === null || host.session || host.capturing ? null : (
           <SdkBoundary>
             <DeliveredBanner runtime={runtime} />
           </SdkBoundary>

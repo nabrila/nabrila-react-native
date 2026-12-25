@@ -14,7 +14,6 @@ export class NativeError extends Error {
 }
 
 const asNativeError = (error: unknown): NativeError => {
-  if (error instanceof NativeError) return error;
   const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
   return new NativeError(
     typeof code === 'string' && code !== '' ? code : 'native',

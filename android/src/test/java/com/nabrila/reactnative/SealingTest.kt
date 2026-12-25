@@ -14,6 +14,7 @@ import javax.crypto.spec.SecretKeySpec
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -69,8 +70,6 @@ class SealingTest {
     assertArrayEquals(png, plain.copyOfRange(4 + jsonLength, 4 + jsonLength + png.size))
     assertArrayEquals(mp4, plain.copyOfRange(4 + jsonLength + png.size, plain.size))
   }
-
-  private fun assertFalse(value: Boolean) = org.junit.Assert.assertFalse(value)
 
   @Test
   fun aReportWithoutAttachmentsIsJustTheJson() {

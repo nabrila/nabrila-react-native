@@ -17,10 +17,11 @@ import type { OpenResult } from '../types.ts';
 import type { Annotation, AnnotationTool, Point } from './annotations.ts';
 import { BurnView } from './BurnView.tsx';
 import { DescribeStep } from './DescribeStep.tsx';
-import { DiscardDialog } from './DiscardDialog.tsx';
+import { CloseDialog, DiscardDialog } from './DiscardDialog.tsx';
 import type { FlowSession } from './host.ts';
 import { locate, type PointedElement } from './locate.ts';
 import { MarkStep } from './MarkStep.tsx';
+import { linkOf } from './MyReports.tsx';
 import { DoneView } from './DoneView.tsx';
 import { FailedView, SendingView } from './ResultViews.tsx';
 import { Shipment } from './shipment.ts';
@@ -78,16 +79,32 @@ export function ReportFlow({ session }: { session: FlowSession }) {
       alive.current = false;
       if (closed.current) return;
       setTimeout(() => {
-        if (!alive.current) closeRef.current();
+        if (alive.current) return;
+        if (sending.current) {
+          // The drawing may have unmounted before it could signal readiness.
+          burnFail.current?.();
+        } else closeRef.current();
       }, 0);
     };
   });
+
+  const linkTaken = useRef(false);
+  /** Not null while asking about a link nobody took: whether the phone kept it. */
+  const [leaving, setLeaving] = useState<{ kept: boolean } | null>(null);
+  const closeDone = async () => {
+    if (linkTaken.current) return close();
+    const sent = await runtime.sent.list().catch(() => []);
+    if (linkTaken.current) return close();
+    setLeaving({ kept: sent.some((report) => linkOf(report) === result?.link) });
+  };
 
   const requestClose = () => (dirty ? setAsking(true) : close());
 
   const back = () => {
     if (asking) return setAsking(false);
+    if (leaving) return setLeaving(null);
     if (phase === 'sending') return;
+    if (phase === 'done') return void closeDone();
     if (phase !== 'editing') return close();
     if (step === 1) return setStep(0);
     requestClose();
@@ -111,6 +128,7 @@ export function ReportFlow({ session }: { session: FlowSession }) {
   const burn = (): Promise<Screenshot> =>
     new Promise<Screenshot>((resolve, reject) => {
       burnReady.current = () => {
+        burnFail.current = null;
         runtime.deps.ports.capture
           .captureScreen({ maxSide: MAX_IMAGE_SIDE })
           .then(resolve, reject)
@@ -146,6 +164,7 @@ export function ReportFlow({ session }: { session: FlowSession }) {
       }
     } finally {
       sending.current = false;
+      if (!alive.current) closeRef.current();
     }
   };
 
@@ -196,6 +215,8 @@ export function ReportFlow({ session }: { session: FlowSession }) {
             aspect={aspect}
             annotations={annotations}
             summary={session.summary}
+            sent={() => runtime.sent.list()}
+            copySecret={runtime.deps.flow?.copySecret}
             note={note}
             kind={kind}
             pointed={pointed}
@@ -212,7 +233,8 @@ export function ReportFlow({ session }: { session: FlowSession }) {
             s={s}
             result={result}
             copySecret={runtime.deps.flow?.copySecret}
-            onClose={close}
+            onTaken={() => (linkTaken.current = true)}
+            onClose={() => void closeDone()}
           />
         ) : null}
         {phase === 'failed' && failed ? (
@@ -233,6 +255,13 @@ export function ReportFlow({ session }: { session: FlowSession }) {
           setAsking(false);
           close();
         }}
+      />
+      <CloseDialog
+        s={s}
+        visible={leaving !== null}
+        kept={leaving?.kept ?? false}
+        onKeep={() => setLeaving(null)}
+        onDiscard={close}
       />
     </View>
   );

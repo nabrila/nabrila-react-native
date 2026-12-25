@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react';
-import { Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { flowStrings } from '../flow-strings.ts';
 import type { NabrilaRuntime } from '../runtime.ts';
+import { shareLink } from './MyReports.tsx';
 import { colors, tokens } from './style.ts';
 
 /** `nativeID` of the banner, so the tap recorder leaves the SDK's own banner out. */
@@ -24,23 +25,21 @@ export function DeliveredBanner({ runtime }: { runtime: NabrilaRuntime }) {
   const seen = (dismiss = false) => void runtime.delivery.seen(result, { dismiss });
   return (
     <View nativeID={BANNER_ID} style={styles.banner} accessibilityLiveRegion="polite">
-      <Text style={styles.text}>{s.deliveredLater}</Text>
+      <Text style={styles.text}>{result.held ? s.linkHeld : s.deliveredLater}</Text>
       {copySecret ? (
         <Action
           glyph="⧉"
           label={s.copy}
-          onPress={() => {
-            void copySecret(result.link).catch(() => false);
-            seen();
+          onPress={async () => {
+            if (await copySecret(result.link).catch(() => false)) seen();
           }}
         />
       ) : null}
       <Action
         glyph="⇪"
         label={s.share}
-        onPress={() => {
-          void Share.share({ message: result.link }).catch(() => undefined);
-          seen();
+        onPress={async () => {
+          if (await shareLink(result.link)) seen();
         }}
       />
       <Action glyph="✕" label={s.close} onPress={() => seen(true)} />

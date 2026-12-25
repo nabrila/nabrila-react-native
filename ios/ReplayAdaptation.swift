@@ -9,6 +9,7 @@ final class ReplayAdaptation {
   static let signalsEveryMs = 10_000
 
   private let governor: ReplayGovernor
+  private let intervalMs: Int
   private let queue: DispatchQueue
   private let paces: PaceStore?
   private let read: @Sendable () -> Signals
@@ -26,6 +27,7 @@ final class ReplayAdaptation {
     // scale), so a slow phone gets fewer frames, not smaller ones.
     governor = ReplayGovernor(baseIntervalMs: intervalMs, sizeLowersCost: false)
     governor.begin(phone)
+    self.intervalMs = intervalMs
     self.queue = queue
     self.paces = paces
     self.nowMs = nowMs
@@ -48,6 +50,13 @@ final class ReplayAdaptation {
   func captured(_ ms: Double) {
     governor.captured(ms, signals)
     decide()
+  }
+
+  /// What it cost the main thread to find out that nothing changed, with no picture taken. A quick look
+  /// says nothing of what a picture takes, and must not make the phone pass for a fast one. One that alone
+  /// takes more than a picture may is as good as a slow picture.
+  func looked(_ ms: Double) {
+    if ms > ReplayGovernor.slowMs * Double(mode.intervalMs) / Double(intervalMs) { captured(ms) }
   }
 
   /// The phone just said this.

@@ -65,7 +65,7 @@ internal class ScreenCapture(private val attachments: Attachments, private val m
   /** Called with each touch before the app gets it, and the window it is on. */
   var onTouch: ((Window, MotionEvent) -> Unit)? = null
 
-  /** Called when the window is in front again. */
+  /** A dialog may have opened or closed. */
   var onFocus: (() -> Unit)? = null
 
   /** Called with the lists on screen each time the views are walked. */
@@ -219,7 +219,7 @@ internal class ScreenCapture(private val attachments: Attachments, private val m
       }
       val whole = marked && lit.whole(decor)
       val step = Math.ceil(WHOLE_STEP_DP * decor.resources.displayMetrics.density.toDouble()).toInt()
-      val maskBoxes = boxesOf(found.masks, whole, step)
+      val maskBoxes = views.boxesOf(found.masks, whole, step)
       // The copy has the last frame, and the app may have moved its views since.
       val shownBoxes = transition.shownBoxes { views.isMask(it, masks) }
       val listBoxes = stretched.map(::windowBox)
@@ -232,6 +232,7 @@ internal class ScreenCapture(private val attachments: Attachments, private val m
       val bitmap = spare ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
       fun toPicture(boxes: List<IntArray?>) =
         boxes.mapNotNull { box -> box?.let { maskRect(it[0], it[1], it[2], it[3], scaleX, scaleY, picture) } }
+      var dialogs = emptyList<DialogPicture>()
       // Runs off the main thread (from API 26): only the bitmap and numbers are read.
       val finish = { error: Throwable?, maskRects: List<PixelRect>, nativeRects: List<PixelRect> ->
         if (error != null) {
@@ -242,10 +243,16 @@ internal class ScreenCapture(private val attachments: Attachments, private val m
             // Native views first: a `NabrilaMask` inside one still covers it entirely.
             if (mark != null && nativeRects.isNotEmpty()) paintNativeViews(Canvas(bitmap), nativeRects, mark, perDp)
             painter.paint(bitmap, maskRects)
+            if (dialogs.isNotEmpty()) {
+              val canvas = Canvas(bitmap)
+              for (dialog in dialogs) dialog.overlay(canvas, painter, mark, perDp)
+            }
             onDone(bitmap, null)
           } catch (e: Throwable) {
             bitmap.recycle()
             onDone(null, e)
+          } finally {
+            dialogs.forEach(DialogPicture::recycle)
           }
         }
       }
@@ -267,7 +274,7 @@ internal class ScreenCapture(private val attachments: Attachments, private val m
           if (decor.width != width || decor.height != height || gone || appeared || started || pulled || isLit()) {
             error = ScreenMoving()
           } else {
-            val boxesNow = boxesOf(found.masks, whole || marked && lit.whole(decor), step)
+            val boxesNow = views.boxesOf(found.masks, whole || marked && lit.whole(decor), step)
             val covered = toPicture(
               boxesNow.flatMapIndexed { i, boxes -> covering(maskBoxes[i], boxes) } + listBoxes + stretchedNow.map(::windowBox),
             )
@@ -276,6 +283,7 @@ internal class ScreenCapture(private val attachments: Attachments, private val m
             coveredThePast = past.isNotEmpty()
             maskRects = covered + past
             nativeRects = toPicture(found.natives.mapIndexed { i, view -> covering(nativeBoxes[i], windowBox(view)) })
+            dialogs = drawDialogs(activity, maskId, masks, mark != null, scaleX, scaleY)
           }
         } catch (e: Throwable) {
           error = e
@@ -356,14 +364,4 @@ internal class ScreenCapture(private val attachments: Attachments, private val m
     }
   }
 
-  /**
-   * What hides each of [masks]. When [whole], those the app marked are one box each, which says nothing of
-   * what may be lit in them ([wholeBoxes]).
-   */
-  private fun boxesOf(masks: List<View>, whole: Boolean, step: Int): List<List<IntArray>> {
-    if (!whole) return masks.map(::boxesOf)
-    val marked = masks.filter(views::isMarked)
-    val boxes = marked.zip(wholeBoxes(marked.map(::litReachOf), step)).toMap()
-    return masks.map { if (it in boxes) listOfNotNull(boxes[it]) else boxesOf(it) }
-  }
 }

@@ -4,6 +4,7 @@ import UIKit
 /// pictures (`CopyChoice`).
 @MainActor
 final class WindowCopier {
+  private(set) var copies = 0
   private(set) var choice = CopyChoice()
   private let canvas = WindowCanvas()
   private let exact: Bool
@@ -23,6 +24,7 @@ final class WindowCopier {
 
   /// `over` are the windows in front of it. Fails when it has nothing on screen yet.
   func copy(_ window: UIWindow, over: [UIWindow] = [], as format: UIGraphicsImageRendererFormat) throws -> WindowCopy {
+    copies += 1
     // The memory can be with a picture that is still being made smaller: that one waits for nobody.
     if choice.next == .native && !canvas.isLent {
       let began = CACurrentMediaTime()

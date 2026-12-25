@@ -71,17 +71,16 @@ async function send(
   config: UploadConfig,
   request: Omit<UploadRequest, 'idleTimeoutMs' | 'ceilingMs' | 'headers'> & {
     headers?: Record<string, string>;
-    appKey?: string | null;
   }
 ): Promise<UploadResponse> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/octet-stream',
     'X-Nabrila-Client': config.client,
+    Authorization: `Bearer ${config.appKey}`,
     ...request.headers,
   };
-  if (request.appKey !== null) headers.Authorization = `Bearer ${request.appKey ?? config.appKey}`;
   try {
-    const response = await config.transport.upload({
+    return await config.transport.upload({
       method: request.method,
       url: request.url,
       body: request.body,
@@ -90,22 +89,15 @@ async function send(
       idleTimeoutMs: IDLE_TIMEOUT_MS,
       ceilingMs: CEILING_MS,
     });
-    const lower: Record<string, string> = {};
-    for (const [name, value] of Object.entries(response.headers)) lower[name.toLowerCase()] = value;
-    return { ...response, headers: lower };
   } catch {
     throw new UploadException('network');
   }
 }
 
-/** A JSON GET or request with the app key, as the remote config uses. Throws on a network failure. */
-export function sendJson(
-  config: UploadConfig,
-  method: 'GET' | 'POST',
-  url: string
-): Promise<UploadResponse> {
+/** A JSON GET with the app key, as the remote config uses. Throws on a network failure. */
+export function sendJson(config: UploadConfig, url: string): Promise<UploadResponse> {
   return send(config, {
-    method,
+    method: 'GET',
     url,
     body: null,
     totalTimeoutMs: JSON_TIMEOUT_MS,

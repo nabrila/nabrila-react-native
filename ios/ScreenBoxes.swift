@@ -9,6 +9,7 @@ struct ScreenBoxes {
   private var reaches: [(view: ObjectIdentifier, reach: MaskReach)] = []
   /// The rest of what is hidden: fields, texts, images, what fades.
   private var others = MaskCovers()
+  private var backdrops = MaskCovers()
   private var natives = MaskCovers()
   /// Where each of the hidden ones is, in its own window.
   private var hidden: [ObjectIdentifier: [HiddenPlace]] = [:]
@@ -41,6 +42,7 @@ struct ScreenBoxes {
         }
       }
       for view in found.fading { add(places.covers(of: view), to: &others) }
+      add(found.backdrops.map { ($0, places.box(of: $0)) }, to: &backdrops)
       add(found.natives.map { ($0, places.box(of: $0)) }, to: &natives)
       if window === AppWindows.measured(windows) { lists = found.lists }
       if found.isLifted { isLifted = true }
@@ -62,6 +64,18 @@ struct ScreenBoxes {
   /// The boxes to hide after several looks, the last one right before the copy. With `whole`, the ones of what
   /// the app named do not tell what is lit inside.
   static func masks(_ looks: [ScreenBoxes], whole: Bool) -> [CGRect] {
+    let boxes = privateBoxes(looks, whole: whole)
+    guard !boxes.isEmpty else { return [] }
+    // UIKit does not expose the blur radius. Cover the entire effect when the path of a mask
+    // crosses it, including the nearby pixels it can sample just outside its bounds.
+    let effects = MaskCovers.all(looks.map(\.backdrops)).boxes
+    return boxes + effects.filter { effect in
+      let nearby = effect.insetBy(dx: -48, dy: -48)
+      return boxes.contains { nearby.intersects($0) }
+    }
+  }
+
+  private static func privateBoxes(_ looks: [ScreenBoxes], whole: Bool) -> [CGRect] {
     let others = MaskCovers.all(looks.map(\.others)).boxes
     if !whole { return MaskCovers.all(looks.map(\.named)).boxes + others }
     // All of them grown alike, whichever look they are from.

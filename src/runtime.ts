@@ -26,6 +26,7 @@ import {
 import { SerialQueue } from './core/serial.ts';
 import { CallsOnTheWay } from './hooks/waiting.ts';
 import type { HttpCall } from './hooks/xhr.ts';
+import type { PerformanceMeter } from './performance/meter.ts';
 import type { NabrilaReplayOptions } from './types.ts';
 import { session } from './session.ts';
 import { SDK_VERSION } from './version.ts';
@@ -55,6 +56,8 @@ export type RuntimeDeps = {
   log: (message: string) => void;
   /** Turns the native recorder on and off; the remote switch can stop it for a phone model. */
   replayControl?: { start: () => void; stop: () => void; answered?: () => void };
+  /** Measures how the app runs; missing when it is off. */
+  performance?: PerformanceMeter;
   /** What the report screens need from the phone beyond the core's ports; each may be missing. */
   flow?: FlowCapabilities;
 };
@@ -68,6 +71,11 @@ export type FlowCapabilities = {
 };
 
 type Listener = () => void;
+
+/** A change of screen this soon after the phone's back button is its doing. */
+const BACK_LASTS_MS = 500;
+/** And one this soon before it: the app's listener ran first. */
+const JUST_BEFORE_MS = 50;
 
 /**
  * Live state of an enabled SDK: credentials, ring buffer, context and the delivery of reports.
@@ -107,7 +115,6 @@ export class NabrilaRuntime {
   readonly config: RemoteConfig;
   /** Bumped by {@link clearSession}: a call that began in an earlier session is dropped. */
   session = 0;
-  private saveGen = 0;
   private readonly eventsQueue = new SerialQueue();
   private replayStarted = false;
   private replayNeedsRestart = false;
@@ -127,6 +134,7 @@ export class NabrilaRuntime {
   set paused(value: boolean) {
     const wasPaused = this._paused;
     this._paused = value;
+    this.deps.performance?.setPaused(value);
     if (
       wasPaused &&
       !value &&
@@ -202,6 +210,7 @@ export class NabrilaRuntime {
    * switched away with, and asks the remote switch.
    */
   start(): void {
+    this.deps.performance?.start();
     this.delivery.start();
     void this.restoreSavedEvents();
     if (this.replayOn && this.deps.replayControl) {
@@ -236,6 +245,7 @@ export class NabrilaRuntime {
     this.disposed = true;
     this.replayStarted = false;
     this.replayNeedsRestart = false;
+    this.deps.performance?.dispose();
     this.delivery.dispose();
   }
 
@@ -250,13 +260,13 @@ export class NabrilaRuntime {
 
   /** Keeps the last events on the phone; called when the app goes to the background. */
   async saveEvents(): Promise<void> {
-    const gen = this.saveGen;
+    const session = this.session;
     const { ports } = this.deps;
     // iOS grants a few seconds to finish a write once the app is in the background.
     const task = await ports.background.begin().catch(() => null);
     try {
       await this.eventsQueue.run(async () => {
-        if (gen !== this.saveGen) return;
+        if (session !== this.session) return;
         await saveEvents(ports.storage, this.buffer, ports.clock);
       });
     } finally {
@@ -271,10 +281,16 @@ export class NabrilaRuntime {
   /** Forgets what was recorded so far, for when the signed-in person changes. */
   clearSession(): void {
     this.session++;
-    this.saveGen++;
     this.buffer.clear();
     this.onTheWay.clear();
+    this.deps.performance?.clear();
     this.activeRoute = null;
+    this.resetReplay();
+    void this.eventsQueue.run(() => clearSavedEvents(this.deps.ports.storage));
+  }
+
+  /** An empty native take resumes immediately. Keep the report form out of the next replay. */
+  resetReplay(): void {
     if (this.replayStarted && this.replayOn && this.deps.replayControl) {
       // Clear native replay frames so the previous user's screens never enter the next session.
       // Never restart recording while the report flow itself is open (`paused`); defer until close.
@@ -286,7 +302,6 @@ export class NabrilaRuntime {
         this.replayNeedsRestart = true;
       }
     }
-    void this.eventsQueue.run(() => clearSavedEvents(this.deps.ports.storage));
   }
 
   /** `null` coordinates for a tap inside a `NabrilaMask`. */
@@ -302,18 +317,36 @@ export class NabrilaRuntime {
     return tap;
   }
 
+  /** When the phone's back button was last pressed and no screen has changed since. */
+  private backAt: number | null = null;
+
+  /**
+   * The phone's back button or gesture. The screen it leads to is named right after, or was just
+   * before when the app heard the button first.
+   */
+  backPressed(): void {
+    if (this.paused) return;
+    const at = this.now();
+    const { last } = this.buffer;
+    if (last?.kind === 'navigation' && at - last.at <= JUST_BEFORE_MS) last.byPhone();
+    else this.backAt = at;
+  }
+
   recordNavigation(args: { action: string; fromRoute: string | null; toRoute: string }): void {
     const to = routeName(args.toRoute);
     this.activeRoute = to;
     if (this.paused) return;
+    this.deps.performance?.screen(to);
     this.buffer.add(
       RecordedEvent.navigation({
         at: this.now(),
         action: args.action,
         fromRoute: args.fromRoute === null ? null : routeName(args.fromRoute),
         toRoute: to,
+        system: this.backAt !== null && this.now() - this.backAt <= BACK_LASTS_MS,
       })
     );
+    this.backAt = null;
   }
 
   /** Keeps a log line with what looks like a secret redacted. */
@@ -336,25 +369,24 @@ export class NabrilaRuntime {
   recordHttp(call: HttpCall): void {
     if (this.paused || call.session !== this.session) return;
     try {
+      this.deps.performance?.answered(call.durationMs);
       const bodies = this.deps.captureBodies;
-      this.buffer.add(
-        RecordedEvent.http({
-          at: this.now(),
-          method: call.method,
-          sanitizedUrl: sanitizeUrl(call.url),
-          statusCode: call.statusCode,
-          durationMs: call.durationMs,
-          reqBytes: call.reqBytes,
-          resBytes: call.resBytes,
-          reqHeaders: bodies ? sanitizeHeaders(call.reqHeaders) : null,
-          resHeaders: bodies ? sanitizeHeaders(call.resHeaders) : null,
-          reqBodyPreview: bodies ? sanitizeBody(call.reqBody) : null,
-          resBodyPreview:
-            bodies && isTextContentType(call.resHeaders['content-type'])
-              ? sanitizeBody(call.resBody)
-              : null,
-        })
-      );
+      const text = bodies && isTextContentType(call.resHeaders['content-type']);
+      const event = RecordedEvent.http({
+        at: this.now(),
+        method: call.method,
+        sanitizedUrl: sanitizeUrl(call.url),
+        statusCode: call.statusCode,
+        durationMs: call.durationMs,
+        reqBytes: call.reqBytes,
+        resBytes: call.resBytes,
+        reqHeaders: bodies ? sanitizeHeaders(call.reqHeaders) : null,
+        resHeaders: bodies ? sanitizeHeaders(call.resHeaders) : null,
+        reqBodyPreview: bodies ? sanitizeBody(call.reqBody) : null,
+        resBodyPreview: text ? sanitizeBody(call.resBody) : null,
+      });
+      this.buffer.add(event);
+      if (text) call.readBody?.((body) => event.answeredWith(sanitizeBody(body)));
       this.deps.replayControl?.answered?.();
     } catch (error) {
       this.deps.log(`could not record an HTTP call: ${String(error)}`);

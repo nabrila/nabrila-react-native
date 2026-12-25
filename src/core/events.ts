@@ -78,12 +78,26 @@ export class RecordedEvent {
     action: string;
     fromRoute: string | null;
     toRoute: string;
+    /** The phone's own back button or gesture did it. */
+    system?: boolean;
   }): RecordedEvent {
     return new RecordedEvent(args.at, 'navigation', {
       action: clip(args.action, MAX_ACTION),
       ...(args.fromRoute === null ? {} : { fromRoute: clip(args.fromRoute, MAX_ROUTE) }),
       toRoute: clip(args.toRoute, MAX_ROUTE),
+      ...(args.system ? { system: true } : {}),
     });
+  }
+
+  /** This change of screen turned out to be the phone's back button. */
+  byPhone(): void {
+    if (this.kind === 'navigation') this.fields.system = true;
+  }
+
+  /** The body of this answer, read after it was noted and already sanitized. */
+  answeredWith(preview: string | null): void {
+    if (this.kind === 'http' && preview !== null)
+      this.fields.resBodyPreview = clip(preview, MAX_BODY_PREVIEW);
   }
 
   static log(args: {
@@ -181,7 +195,13 @@ export class RecordedEvent {
       const to = text(f.toRoute);
       const action = text(f.action);
       if (to === null || action === null) return null;
-      return RecordedEvent.navigation({ at, action, fromRoute: text(f.fromRoute), toRoute: to });
+      return RecordedEvent.navigation({
+        at,
+        action,
+        fromRoute: text(f.fromRoute),
+        toRoute: to,
+        system: f.system === true,
+      });
     }
     if (kind === 'log') {
       const message = text(f.message);

@@ -15,6 +15,8 @@ struct ViewScan {
   private(set) var masks: [(view: UIView, named: Bool)] = []
   /// Views that fade away from a picture of what they had before: nobody knows what was hidden there.
   private(set) var fading: [UIView] = []
+  /// System bars and effects can spread a background color beyond the view that painted it.
+  private(set) var backdrops: [UIView] = []
   /// Every web view, map and video player.
   private(set) var natives: [UIView] = []
   /// Every list with nothing hidden about it or above it.
@@ -41,6 +43,10 @@ struct ViewScan {
   private mutating func visit(_ view: UIView, inMask: Bool) {
     if !Self.shows(view) { return }
     let kind = ViewKind.of(view)
+    if view is UIVisualEffectView || (view as? UINavigationBar)?.isTranslucent == true
+      || (view as? UIToolbar)?.isTranslucent == true || (view as? UITabBar)?.isTranslucent == true {
+      backdrops.append(view)
+    }
     if kind.isPlatter { hasPlatter = true }
     if kind.isMenu { hasMenu = true }
     if kind.isCalendar { hasCalendar = true }

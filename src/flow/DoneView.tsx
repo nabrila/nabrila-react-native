@@ -4,7 +4,6 @@ import {
   Animated,
   Easing,
   ScrollView,
-  Share,
   StyleSheet,
   Text,
   View,
@@ -13,6 +12,7 @@ import type { UploadResult } from '../core/index.ts';
 import type { FlowStrings as Strings } from './strings-type.ts';
 import { PrimaryButton, SecondaryButton } from './controls.tsx';
 import { colors, sizes, softText, spacing, title, tokens } from './style.ts';
+import { shareLink } from './MyReports.tsx';
 import { useEffectOnce } from './use-effect-once.ts';
 
 type Copy = 'copying' | 'copied' | 'refused' | 'unavailable';
@@ -26,6 +26,8 @@ export function DoneView(props: {
   s: Strings;
   result: UploadResult;
   copySecret: ((text: string) => Promise<boolean>) | undefined;
+  /** The link was copied or shared: closing no longer loses it. */
+  onTaken?: () => void;
   onClose: () => void;
 }) {
   const { s, result, copySecret } = props;
@@ -42,6 +44,7 @@ export function DoneView(props: {
     }
     setCopy(copied ? 'copied' : 'refused');
     if (copied) {
+      props.onTaken?.();
       Animated.timing(fade, {
         toValue: 1,
         duration: tokens.durations.stepDot,
@@ -63,7 +66,7 @@ export function DoneView(props: {
           accessibilityRole="header"
           accessibilityLiveRegion="polite"
         >
-          {s.linkReady}
+          {result.held ? s.linkHeld : s.linkReady}
         </Text>
         {copy === 'refused' ? (
           <SecondaryButton label={s.copy} onPress={() => void copyLink()} />
@@ -77,14 +80,16 @@ export function DoneView(props: {
           </Animated.Text>
         )}
         <Text style={[softText, styles.small]}>{s.linkWarning}</Text>
-        {result.keyCustodyFailed ? (
+        {result.keyCustodyFailed && !result.held ? (
           <Text style={[softText, styles.small, styles.custody]}>{s.keyCustodyFailed}</Text>
         ) : null}
         <View style={styles.spacer} />
         <View style={styles.actions}>
           <PrimaryButton
             label={s.share}
-            onPress={() => void Share.share({ message: result.link }).catch(() => undefined)}
+            onPress={() =>
+              void shareLink(result.link).then((shared) => shared && props.onTaken?.())
+            }
           />
           <SecondaryButton label={s.close} onPress={props.onClose} />
         </View>
@@ -120,7 +125,8 @@ function DoneMark() {
         toValue: 1,
         duration: tokens.durations.doneMark,
         easing: Easing.linear,
-        useNativeDriver: true,
+        // RN before 0.87 cannot run eased interpolations on the native driver.
+        useNativeDriver: false,
       });
       run.start();
     };

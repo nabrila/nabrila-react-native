@@ -3,6 +3,19 @@ import XCTest
 
 @testable import NabrilaCore
 
+/// The same test sources run in the monorepo and in the public SDK checkout.
+func fixtureData(_ paths: String...) throws -> Data {
+  var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+  for _ in 0..<8 {
+    for path in paths {
+      let url = dir.appendingPathComponent(path)
+      if FileManager.default.fileExists(atPath: url.path) { return try Data(contentsOf: url) }
+    }
+    dir.deleteLastPathComponent()
+  }
+  throw NativeError(code: "fixture_not_found", message: paths.joined(separator: ", "))
+}
+
 final class EnvelopeSealerTests: XCTestCase {
   private func b64(_ value: String) -> Data { Data(base64Encoded: value)! }
 
@@ -13,22 +26,9 @@ final class EnvelopeSealerTests: XCTestCase {
   }
 
   private func vectors() throws -> [[String: Any]] {
-    let root = try JSONSerialization.jsonObject(with: Data(contentsOf: Self.vectorsFile())) as! [String: Any]
+    let data = try fixtureData("packages/nabrila/test/vectors/vectors.json", "test/vectors/vectors.json")
+    let root = try JSONSerialization.jsonObject(with: data) as! [String: Any]
     return root["vectors"] as! [[String: Any]]
-  }
-
-  /// `NABRILA_VECTORS`, or `test/vectors/vectors.json` of the Flutter package, found from this file up.
-  private static func vectorsFile() throws -> URL {
-    if let path = ProcessInfo.processInfo.environment["NABRILA_VECTORS"] { return URL(fileURLWithPath: path) }
-    var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-    for _ in 0..<8 {
-      for candidate in ["packages/nabrila/test/vectors/vectors.json", "test/vectors/vectors.json"] {
-        let url = dir.appendingPathComponent(candidate)
-        if FileManager.default.fileExists(atPath: url.path) { return url }
-      }
-      dir.deleteLastPathComponent()
-    }
-    throw NativeError(code: "vectors_not_found")
   }
 
   private func seal(_ vector: [String: Any]) throws -> Data {

@@ -97,6 +97,31 @@ static NabrilaNative *native(void)
   [native() replayAnswered];
 }
 
+- (void)startPerformance
+{
+  [native() startPerformance];
+}
+
+- (void)stopPerformance
+{
+  [native() stopPerformance];
+}
+
+- (void)pausePerformance
+{
+  [native() pausePerformance];
+}
+
+- (void)resumePerformance
+{
+  [native() resumePerformance];
+}
+
+- (void)readPerformance:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [native() readPerformance:settle(resolve, reject)];
+}
+
 - (void)attachmentUri:(NSString *)ref
               resolve:(RCTPromiseResolveBlock)resolve
                reject:(RCTPromiseRejectBlock)reject
@@ -236,6 +261,7 @@ static NabrilaNative *native(void)
 {
   [native() stopShake];
   [native() stopReplay];
+  [native() stopPerformance];
   [native() setNativeViewMark:0 edge:0 label:0 labelBackground:0 text:@""];
 }
 

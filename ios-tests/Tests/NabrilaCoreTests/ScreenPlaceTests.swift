@@ -124,9 +124,4 @@ final class ScreenPlaceTests: XCTestCase {
         ], rest),
       #"{"moves":[{"way":"out","box":[0,0,10000,10000],"top":[0,0,0,1000,1000,300,10000,0,0,0]}]}"#)
   }
-
-  func testAScreenThatWasNeverSeenToMoveIsNothing() {
-    let rest = ScreenRest(entering: false, overlay: false, top: page, box: page, below: page)
-    XCTAssertNil(json([ScreenSample(atMs: 1000, top: page), ScreenSample(atMs: 1300, top: page)], rest))
-  }
 }

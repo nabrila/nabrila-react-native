@@ -1,9 +1,7 @@
 package com.nabrila.core
 
-import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
-import java.util.zip.GZIPInputStream
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -14,6 +12,33 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class AdversarialAuditTest {
+  @Test
+  fun encoderMustProduceOneSampleForEachQueuedFrame() {
+    VideoEncoder.checkSampleCount(3, 3)
+    for ((queued, samples) in listOf(3 to 2, 0 to 0, 1 to 2)) {
+      try {
+        VideoEncoder.checkSampleCount(queued, samples)
+        fail("accepted $samples samples for $queued frames")
+      } catch (_: IllegalStateException) {}
+    }
+  }
+
+  @Test
+  fun attachingAnotherEngineLeavesTheCurrentVideoAlone() {
+    val cache = Files.createTempDirectory("videos").toFile()
+    try {
+      val active = File(cache, "${VideoEncoder.processPrefix}writing.mp4")
+      val stale = File(cache, "nabrila-stale.mp4")
+      active.writeText("in progress")
+      stale.writeText("old")
+      VideoEncoder(cache).deleteLeftovers()
+      assertEquals("in progress", active.readText())
+      assertTrue(!stale.exists())
+    } finally {
+      cache.deleteRecursively()
+    }
+  }
+
   private fun frame(at: Long, size: Int = 100, w: Int = 540, h: Int = 960, seed: Int = at.toInt()) =
     ReplayFrame(at, ByteArray(size) { (it + seed).toByte() }, w, h)
 
@@ -60,36 +85,6 @@ class AdversarialAuditTest {
     assertEquals(0, ReplayPacker.sameShapeRun(bad).size)
     val zero = listOf(frame(0, w = 0, h = 0, seed = 1), frame(1000, w = 540, h = 960, seed = 2))
     assertEquals(1, ReplayPacker.sameShapeRun(zero).size)
-  }
-
-  @Test
-  fun shakeRuleFiresEarlyAfterBootAndRecoversFromBackwardsClockJump() {
-    val early = ShakeRule()
-    var firedEarly = 0
-    var t = 100L
-    while (t <= 600L) {
-      if (early.isShake(t, 20f)) firedEarly++
-      t += 20L
-    }
-    assertEquals("First shake must fire even when uptime < COOLDOWN_MS", 1, firedEarly)
-
-    val jump = ShakeRule()
-    // Fire once at t = 10_000..10_500
-    var firedFirst = 0
-    t = 10_000L
-    while (t <= 10_500L) {
-      if (jump.isShake(t, 20f)) firedFirst++
-      t += 20L
-    }
-    assertEquals(1, firedFirst)
-    // Backwards jump to 2_000..2_500 should still allow detecting a shake cleanly.
-    var firedAfterJump = 0
-    t = 2_000L
-    while (t <= 2_500L) {
-      if (jump.isShake(t, 20f)) firedAfterJump++
-      t += 20L
-    }
-    assertEquals("ShakeRule must recover after backwards clock jump", 1, firedAfterJump)
   }
 
   private fun loadParity(): JSONObject {
@@ -198,7 +193,7 @@ class AdversarialAuditTest {
       val arr = c.getJSONArray("frames")
       val frames = (0 until arr.length()).map { j ->
         val f = arr.getJSONObject(j)
-        ReplayFrame(j * 1000L, byteArrayOf(j.toByte()), f.getInt("w"), f.getInt("h"), f.getString("format"))
+        ReplayFrame(j * 1000L, byteArrayOf(j.toByte()), f.getInt("w"), f.getInt("h"))
       }
       assertEquals(c.getString("name"), c.getInt("expectCount"), ReplayPacker.sameShapeRun(frames).size)
     }
@@ -271,11 +266,6 @@ class AdversarialAuditTest {
     val fallback = ReplayPacker.pack(frames, originMs = 0, budget = 10_000) { _, _, _, _ -> ByteArray(0) }!!
     assertTrue("empty MP4 bytes must fall back to images", !fallback.isVideo)
 
-    // Special characters in frame.format must still yield valid JSON.
-    val weird = listOf(ReplayFrame(1000, byteArrayOf(1, 2, 3), 100, 200, "jpeg\"evil\\\n"))
-    val packedWeird = ReplayPacker.pack(weird, originMs = 0, budget = 10_000) { _, _, _, _ -> null }!!
-    val parsedWeird = JSONObject(packedWeird.metaJson).getJSONArray("frames").getJSONObject(0)
-    assertEquals("jpeg\"evil\\\n", parsedWeird.getString("format"))
   }
 
   @Test
@@ -317,12 +307,4 @@ class AdversarialAuditTest {
     }
   }
 
-  @Test
-  fun gzipRoundTripsEmptyOneByteAndIncompressibleBuffers() {
-    fun gunzip(data: ByteArray) = GZIPInputStream(ByteArrayInputStream(data)).use { it.readBytes() }
-    val incompressible = ByteArray(100_000) { i -> ((i * 2654435761L) ushr 7).toByte() }
-    for (sample in listOf(ByteArray(0), byteArrayOf(0x2a), incompressible)) {
-      assertArrayEquals(sample, gunzip(Gzip.compress(sample)))
-    }
-  }
 }

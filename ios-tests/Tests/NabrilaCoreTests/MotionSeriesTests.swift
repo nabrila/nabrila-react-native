@@ -6,22 +6,9 @@ import XCTest
 /// The rule that thins out what the phone measures. `motion.json` was worked out by another
 /// implementation, and the Flutter SDK and the Android side answer the same cases.
 final class MotionSeriesTests: XCTestCase {
-  /// `NABRILA_MOTION`, or `test/fixtures/motion.json` of the Flutter package, found from this file up.
-  private static func fixture() throws -> URL {
-    if let path = ProcessInfo.processInfo.environment["NABRILA_MOTION"] { return URL(fileURLWithPath: path) }
-    var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-    for _ in 0..<8 {
-      for candidate in ["packages/nabrila/test/fixtures/motion.json", "test/fixtures/motion.json"] {
-        let url = dir.appendingPathComponent(candidate)
-        if FileManager.default.fileExists(atPath: url.path) { return url }
-      }
-      dir.deleteLastPathComponent()
-    }
-    throw NativeError(code: "motion_fixture_not_found")
-  }
-
   func testAnswersEverySharedCaseNumberForNumber() throws {
-    let root = try JSONSerialization.jsonObject(with: Data(contentsOf: Self.fixture())) as! [String: Any]
+    let data = try fixtureData("packages/nabrila/test/fixtures/motion.json", "test/fixtures/motion.json")
+    let root = try JSONSerialization.jsonObject(with: data) as! [String: Any]
     let cases = root["cases"] as! [[String: Any]]
     XCTAssertGreaterThanOrEqual(cases.count, 12)
     for one in cases {

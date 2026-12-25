@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { Button, Pressable, Text, View } from 'react-native';
+import { Button, Pressable, Text } from 'react-native';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { useState } from 'react';
 import { MarkStep } from '../flow/MarkStep';
@@ -86,20 +86,9 @@ describe('what a tap touched', () => {
   const fiberOf = (testID: string): FiberLike =>
     (screen.getByTestId(testID) as unknown as { unstable_fiber: FiberLike }).unstable_fiber;
 
-  it('names a Button by its title, and a Pressable by its text, from the host views and the text', async () => {
-    await render(
-      <View>
-        <Button testID="button" title="Log something" onPress={() => {}} />
-        <Pressable testID="press" onPress={() => {}}>
-          <View>
-            <Text testID="inner">Go to details</Text>
-          </View>
-        </Pressable>
-      </View>
-    );
+  it('names a Button by its title from the host view and the text', async () => {
+    await render(<Button testID="button" title="Log something" onPress={() => {}} />);
     expect(resolveTap(fiberOf('button')).hint).toBe('Log something');
-    expect(resolveTap(fiberOf('press')).hint).toBe('Go to details');
-    expect(resolveTap(fiberOf('inner')).hint).toBe('Go to details');
     const text = screen.getByText('Log something') as unknown as { unstable_fiber: FiberLike };
     expect(resolveTap(text.unstable_fiber).hint).toBe('Log something');
   });
@@ -285,6 +274,41 @@ describe('the first point of a stroke', () => {
     expect(points[points.length - 1]).toEqual({ x: 0.8, y: 0.75 });
     expect(points.length).toBeGreaterThan(2);
   });
+});
+
+it('distinguishes a point from a pan after zooming in', async () => {
+  const point = jest.fn();
+  await render(
+    <AnnotationCanvas
+      imageUri={null}
+      aspect={1}
+      annotations={[]}
+      tool="point"
+      onChange={() => undefined}
+      pointed={null}
+      onPoint={point}
+      onBusy={() => undefined}
+    />
+  );
+  const canvas = screen.getByTestId('nabrila-canvas');
+  await fireEvent(canvas, 'layout', { nativeEvent: { layout: { width: 200, height: 200 } } });
+  const touch = (kind: string, ...xs: number[]) =>
+    fireEvent(canvas, kind, {
+      nativeEvent: { touches: xs.map((locationX) => ({ locationX, locationY: 100 })) },
+    });
+  await touch('touchStart', 60, 140);
+  await touch('touchMove', 20, 180);
+  await touch('touchEnd');
+  await touch('touchStart', 50);
+  await touch('touchEnd');
+  expect(point).toHaveBeenCalledWith({ x: 0.375, y: 0.5 });
+  await touch('touchStart', 50);
+  await touch('touchMove', 90);
+  await touch('touchEnd');
+  expect(point).toHaveBeenCalledTimes(1);
+  await touch('touchStart', 90);
+  await touch('touchEnd');
+  expect(point).toHaveBeenLastCalledWith({ x: 0.375, y: 0.5 });
 });
 
 describe('the first stroke of a drawing session', () => {

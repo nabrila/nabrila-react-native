@@ -45,6 +45,8 @@ android {
       }
       // How the movement of a replay is thinned out: the same cases on every SDK, a link like the one above.
       systemProperty "nabrila.motion", project.file("../test/fixtures/motion.json").absolutePath
+      // When the replay takes its pictures: the same sequences on every SDK, linked like the one above.
+      systemProperty "nabrila.pace", project.file("../test/fixtures/pace.json").absolutePath
     }
   }
 }

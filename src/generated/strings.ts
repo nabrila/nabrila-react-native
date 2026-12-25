@@ -12,6 +12,7 @@ export const strings = {
     cancel: "Cancel",
     send: "Send",
     sending: "Sending…",
+    linkHeld: "Sent. Your team must approve the report before the link opens.",
     linkReady: "Report ready",
     linkCopiedAuto: "The link is on your clipboard.",
     linkWarning: "Anyone with this full link can open the report. Share it only where you trust.",
@@ -107,6 +108,11 @@ export const strings = {
     livePowerSave: "Battery saver is on, and that slows apps down.",
     liveLowMemory: "The phone is low on memory.",
     liveDebug: "This is a debug build: it runs slower than the app people install.",
+    myReports: "My reports",
+    myReportsHint: "What this phone sent in the last 31 days. The links are kept only here.",
+    closeTitle: "Close without the link?",
+    closeBody: "You have not copied or shared it. It stays in My reports, only on this phone.",
+    closeBodyLost: "You have not copied or shared it, and this phone could not keep it: you will not be able to get it back.",
   },
   es: {
     reportBug: "Reportar",
@@ -118,6 +124,7 @@ export const strings = {
     cancel: "Cancelar",
     send: "Enviar",
     sending: "Enviando…",
+    linkHeld: "Enviado. El enlace se abrirá cuando tu equipo apruebe el reporte.",
     linkReady: "Reporte listo",
     linkCopiedAuto: "El enlace ya está en tu portapapeles.",
     linkWarning: "Quien tenga este enlace completo puede abrir el reporte. Compártelo solo donde confíes.",
@@ -213,6 +220,11 @@ export const strings = {
     livePowerSave: "El ahorro de batería está activo y eso frena las apps.",
     liveLowMemory: "Al teléfono le queda poca memoria.",
     liveDebug: "Es una compilación de depuración: va más lenta que la app que instala la gente.",
+    myReports: "Mis reportes",
+    myReportsHint: "Lo que envió este teléfono en los últimos 31 días. Los enlaces solo están guardados aquí.",
+    closeTitle: "¿Cerrar sin el enlace?",
+    closeBody: "No lo copiaste ni lo compartiste. Queda en Mis reportes, solo en este teléfono.",
+    closeBodyLost: "No lo copiaste ni lo compartiste, y este teléfono no pudo guardarlo: no podrás recuperarlo.",
   },
   pt: {
     reportBug: "Reportar",
@@ -224,6 +236,7 @@ export const strings = {
     cancel: "Cancelar",
     send: "Enviar",
     sending: "Enviando…",
+    linkHeld: "Enviado. O link abrirá quando sua equipe aprovar o relatório.",
     linkReady: "Relatório pronto",
     linkCopiedAuto: "O link já está na sua área de transferência.",
     linkWarning: "Quem tiver este link completo pode abrir o relatório. Compartilhe só onde você confia.",
@@ -319,22 +332,10 @@ export const strings = {
     livePowerSave: "A economia de bateria está ativa, e isso deixa os apps mais lentos.",
     liveLowMemory: "O celular está com pouca memória.",
     liveDebug: "É uma compilação de depuração: roda mais devagar que o app que as pessoas instalam.",
+    myReports: "Meus relatórios",
+    myReportsHint: "O que este celular enviou nos últimos 31 dias. Os links ficam guardados só aqui.",
+    closeTitle: "Fechar sem o link?",
+    closeBody: "Você não copiou nem compartilhou. Ele fica em Meus relatórios, só neste celular.",
+    closeBodyLost: "Você não copiou nem compartilhou, e este celular não conseguiu guardá-lo: não será possível recuperá-lo.",
   },
 } as const;
-
-export type Locale = keyof typeof strings;
-export type StringKey = keyof (typeof strings)['en'];
-export type Strings = { readonly [K in StringKey]: string };
-
-/** Picks the language from a locale tag ("es-BO" gives Spanish) and falls back to English. */
-export function stringsFor(locale: string): Strings {
-  const code = locale.split(/[-_]/)[0].toLowerCase();
-  return (strings as Record<string, Strings>)[code] ?? strings.en;
-}
-
-/** Fills the {name} placeholders of a string. */
-export function format(template: string, values: Record<string, string | number>): string {
-  return template.replace(/\{(\w+)\}/g, (match, name: string) =>
-    name in values ? String(values[name]) : match,
-  );
-}

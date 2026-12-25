@@ -2,8 +2,6 @@ package com.nabrila.core
 
 import android.content.Context
 import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
 
 /**
  * Small JSON state the SDK keeps between launches (`loop/sent.json`, `loop/config.json`): text
@@ -15,18 +13,7 @@ internal class TextStore(val dir: File) {
   fun read(name: String): String? = fileOf(name).takeIf { it.isFile }?.readText(Charsets.UTF_8)
 
   fun write(name: String, text: String) {
-    val target = fileOf(name)
-    target.parentFile?.mkdirs()
-    val temp = File(target.parentFile, target.name + TEMP_SUFFIX)
-    try {
-      FileOutputStream(temp).use { out ->
-        out.write(text.toByteArray(Charsets.UTF_8))
-        out.fd.sync()
-      }
-      if (!temp.renameTo(target)) throw IOException("could not rename $name")
-    } finally {
-      temp.delete()
-    }
+    OutboxFiles.writeAtomically(fileOf(name), name, text.toByteArray(Charsets.UTF_8))
   }
 
   /** True when [name] existed. */

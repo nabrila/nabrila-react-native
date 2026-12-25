@@ -50,6 +50,8 @@ export function markSent(
     id: result.id,
     expiresAt: result.expiresAt,
     keyPending: result.keyCustodyFailed,
+    keyStoredOnServer: result.keyStoredOnServer,
+    held: result.held === true,
     keyToken: result.keyToken,
     shown,
   });

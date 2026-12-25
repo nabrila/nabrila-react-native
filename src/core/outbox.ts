@@ -12,7 +12,7 @@
 
 import { fromBase64url } from '../engine/base64url.ts';
 import type { Clock, OutboxFiles, RandomUnit, SealResult } from './ports.ts';
-import { PendingReport } from './pending-report.ts';
+import { envelopeFile, PendingReport, stateFile } from './pending-report.ts';
 import { SerialQueue } from './serial.ts';
 
 const DAY = 24 * 60 * 60_000;
@@ -31,8 +31,6 @@ export const MAX_REPORTS = 10;
  * never fill a phone that is already short of disk. The oldest go first; the newest always stays.
  */
 export const MAX_OUTBOX_BYTES = 10 * 1024 * 1024;
-const envelopeFile = (name: string) => `${name}.nbr`;
-const stateFile = (name: string) => `${name}.json`;
 
 export class ReportOutbox {
   /** Every write and listing runs one at a time: a listing never sees a report halfway written. */

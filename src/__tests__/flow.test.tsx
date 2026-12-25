@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { Text } from 'react-native';
+import { Share, Text } from 'react-native';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { fakeNative } from '../__mocks__/fixtures';
 import { parseManifest } from '../engine/report-schema';
+import { flowHost } from '../flow/host';
 import { flowStrings } from '../flow-strings';
 import { stop } from '../lifecycle';
 import { Nabrila } from '../Nabrila';
@@ -295,7 +296,23 @@ describe('the report flow', () => {
     };
     await act(async () => runtime.setUndelivered([result]));
     expect(screen.getByText(s.deliveredLater)).toBeTruthy();
-    expect(screen.getByLabelText(s.share)).toBeTruthy();
+    await act(async () => flowHost.setCapturing(true));
+    expect(screen.queryByText(s.deliveredLater)).toBeNull();
+    await act(async () => flowHost.setCapturing(false));
+    const seen = jest.spyOn(runtime.delivery, 'seen');
+    jest
+      .spyOn(mockCurrent, 'copySensitive')
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error('blocked'));
+    await fireEvent.press(screen.getByLabelText(s.copy));
+    await fireEvent.press(screen.getByLabelText(s.copy));
+    jest
+      .spyOn(Share, 'share')
+      .mockResolvedValueOnce({ action: Share.dismissedAction, activityType: undefined });
+    await fireEvent.press(screen.getByLabelText(s.share));
+    expect(seen).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByLabelText(s.copy));
+    expect(seen).toHaveBeenCalledWith(result, { dismiss: false });
     await fireEvent.press(screen.getByLabelText(s.close));
     // The close is the person's: the banner leaves once the delivery forgets the link.
     await act(async () => runtime.setUndelivered([]));

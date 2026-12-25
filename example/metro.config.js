@@ -1,3 +1,4 @@
+const { existsSync } = require('fs');
 const path = require('path');
 const { getDefaultConfig } = require('@react-native/metro-config');
 const { withMetroConfig } = require('react-native-monorepo-config');
@@ -24,7 +25,8 @@ const config = withMetroConfig(getDefaultConfig(__dirname), {
   conditions: ['nabrila-react-native-source'],
 });
 
-config.watchFolders = [...config.watchFolders, coreSrc, engineDir, stringsDir];
+// The public mirror contains ordinary files, with no external folders to watch.
+config.watchFolders.push(...[coreSrc, engineDir, stringsDir].filter(existsSync));
 // The linked files live outside the example, but Babel's helpers (@babel/runtime) are the example's.
 config.resolver.nodeModulesPaths = [
   ...(config.resolver.nodeModulesPaths ?? []),

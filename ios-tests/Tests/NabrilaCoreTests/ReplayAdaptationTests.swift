@@ -73,6 +73,28 @@ final class ReplayAdaptationTests: XCTestCase {
     XCTAssertEqual(a.mode.why, .slow)
   }
 
+  func testLookingForLongWithNoPictureSpacesThemToo() {
+    let a = adaptation()
+    // As long as a picture may take at this pace, and no longer.
+    for _ in 0..<5 { a.looked(ReplayGovernor.slowMs) }
+    XCTAssertEqual(a.mode.intervalMs, 1000)
+    for _ in 0..<2 { a.looked(50) }
+    XCTAssertEqual(a.mode.intervalMs, 2000)
+    // Twice the wait allows twice the time.
+    for _ in 0..<5 { a.looked(70) }
+    XCTAssertEqual(a.mode.intervalMs, 2000)
+    for _ in 0..<2 { a.looked(90) }
+    XCTAssertEqual(a.mode.intervalMs, 4000)
+  }
+
+  func testAQuickLookDoesNotMakeThePhoneFast() {
+    let a = adaptation()
+    for _ in 0..<2 { a.captured(70) }
+    XCTAssertEqual(a.mode.intervalMs, 2000)
+    for _ in 0..<40 { a.looked(1) }
+    XCTAssertEqual(a.mode.intervalMs, 2000)
+  }
+
   func testItBeginsWhereAPhoneLikeThisOneUsuallyIs() {
     XCTAssertEqual(adaptation(.normal).mode.intervalMs, 2000)
     XCTAssertEqual(adaptation(.low).mode.intervalMs, 4000)

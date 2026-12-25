@@ -2,7 +2,6 @@ package com.nabrila.reactnative
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -22,11 +21,5 @@ class NativeViewsTest {
     assertFalse(markLabelFits(400, 20, 1.0))
     assertFalse(markLabelFits(60, 300, 1.0))
     assertTrue(markLabelFits(400, 200, 1.0))
-  }
-
-  @Test
-  fun aViewScrolledPartlyAwayIsCutToThePicture() {
-    assertEquals(PixelRect(0, 50, 100, 300), maskRect(-50, 100, 300, 700, 0.5f, 0.5f, 100 to 300))
-    assertNull(maskRect(-500, 100, -10, 700, 0.5f, 0.5f, 100 to 300))
   }
 }

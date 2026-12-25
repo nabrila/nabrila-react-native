@@ -6,7 +6,6 @@ struct ReplayFrame {
   let bytes: Data
   let width: Int
   let height: Int
-  var format: String = "jpeg"
   /// When what the picture shows appeared, up to a second before the picture. Nil when nobody can
   /// tell.
   var changedAtMs: Int? = nil
@@ -40,10 +39,6 @@ struct ReplayBuffer {
     return true
   }
 
-  mutating func clear() {
-    frames.removeAll()
-    bytes = 0
-  }
 }
 
 /// The replay as one file's bytes and the manifest's `replay` as JSON.
@@ -74,7 +69,7 @@ enum ReplayPacker {
   static let aspectTolerance = 0.02
 
   private static func sameShape(_ f: ReplayFrame, _ last: ReplayFrame) -> Bool {
-    if f.format != "jpeg" || f.width <= 0 || f.height <= 0 || last.width <= 0 || last.height <= 0 {
+    if f.width <= 0 || f.height <= 0 || last.width <= 0 || last.height <= 0 {
       return false
     }
     if (f.width > f.height) != (last.width > last.height) { return false }
@@ -85,7 +80,7 @@ enum ReplayPacker {
   /// The newest frames that are JPEGs shaped like the last one: a rotation or a new aspect ratio
   /// starts over, but a smaller scale (the governor's steps) does not.
   static func sameShapeRun(_ frames: [ReplayFrame]) -> [ReplayFrame] {
-    guard let last = frames.last, last.format == "jpeg", last.width > 0, last.height > 0 else {
+    guard let last = frames.last, last.width > 0, last.height > 0 else {
       return []
     }
     var start = frames.count - 1
@@ -158,25 +153,11 @@ enum ReplayPacker {
     var blob = Data(capacity: totalBytes)
     for frame in kept { blob.append(frame.bytes) }
     let points = kept.map {
-      #"{"tMs":\#(max(0, $0.atMs - originMs))\#(changed($0)),"bytes":\#($0.bytes.count),"format":\#(jsonString($0.format)),"width":\#($0.width),"height":\#($0.height)}"#
+      #"{"tMs":\#(max(0, $0.atMs - originMs))\#(changed($0)),"bytes":\#($0.bytes.count),"format":"jpeg","width":\#($0.width),"height":\#($0.height)}"#
     }
     return PackedReplay(
       blob: blob, metaJson: #"{"format":"images","frames":[\#(points.joined(separator: ","))]\#(more)}"#,
       isVideo: false)
-  }
-
-  private static func jsonString(_ value: String) -> String {
-    var out = "\""
-    for scalar in value.unicodeScalars {
-      switch scalar.value {
-      case 0x22: out += "\\\""
-      case 0x5c: out += "\\\\"
-      case 0x00..<0x20: out += String(format: "\\u%04x", scalar.value)
-      default: out.unicodeScalars.append(scalar)
-      }
-    }
-    out += "\""
-    return out
   }
 
   private struct Video {

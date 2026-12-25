@@ -120,6 +120,17 @@ export interface Spec extends TurboModule {
    */
   replayAnswered(): void;
   /**
+   * Measures how the app draws and how the phone is doing, until `stopPerformance`, which forgets
+   * it. An older native build may lack these five.
+   */
+  startPerformance(): void;
+  stopPerformance(): void;
+  /** While the report is open nothing on the screen is the app's. */
+  pausePerformance(): void;
+  resumePerformance(): void;
+  /** `NativeReading` of `src/performance/log.ts`, as JSON; empty while off. */
+  readPerformance(): Promise<string>;
+  /**
    * How the screenshot and the replay mark maps, web views and video players: a veil, a dashed
    * edge and a short label. Colors are 0xAARRGGBB. Without it nothing is marked.
    */

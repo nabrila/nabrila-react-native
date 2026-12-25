@@ -9,7 +9,6 @@ internal class ReplayFrame(
   val bytes: ByteArray,
   val width: Int,
   val height: Int,
-  val format: String = "jpeg",
   val changedAtMs: Long? = null,
 )
 
@@ -32,7 +31,7 @@ internal class ReplayBuffer(private val maxFrames: Int, private val maxBytes: In
     val same = last != null && last.bytes.contentEquals(frame.bytes)
     if (same && !keep) return false
     val stored = if (same) {
-      ReplayFrame(frame.atMs, last!!.bytes, frame.width, frame.height, frame.format, frame.changedAtMs)
+      ReplayFrame(frame.atMs, last!!.bytes, frame.width, frame.height, frame.changedAtMs)
     } else {
       frame
     }
@@ -55,11 +54,6 @@ internal class ReplayBuffer(private val maxFrames: Int, private val maxBytes: In
   var lastAtMs: Long? = null
     private set
 
-  fun clear() {
-    frames.clear()
-    bytes = 0
-    lastAtMs = null
-  }
 }
 
 /** The replay as one file's bytes and the manifest's `replay` as JSON. */
@@ -107,7 +101,7 @@ internal object ReplayPacker {
   const val ASPECT_TOLERANCE = 0.02
 
   private fun sameShape(f: ReplayFrame, last: ReplayFrame): Boolean {
-    if (f.format != "jpeg" || f.width <= 0 || f.height <= 0 || last.width <= 0 || last.height <= 0) {
+    if (f.width <= 0 || f.height <= 0 || last.width <= 0 || last.height <= 0) {
       return false
     }
     if ((f.width > f.height) != (last.width > last.height)) return false
@@ -120,7 +114,7 @@ internal object ReplayPacker {
    * starts over, but a smaller scale (the governor's steps) does not.
    */
   fun sameShapeRun(frames: List<ReplayFrame>): List<ReplayFrame> {
-    val last = frames.lastOrNull()?.takeIf { it.format == "jpeg" && it.width > 0 && it.height > 0 }
+    val last = frames.lastOrNull()?.takeIf { it.width > 0 && it.height > 0 }
       ?: return emptyList()
     var start = frames.size - 1
     while (start > 0 && sameShape(frames[start - 1], last)) start--
@@ -197,22 +191,9 @@ internal object ReplayPacker {
       at += f.bytes.size
     }
     val points = kept.joinToString(",") { f ->
-      """{"tMs":${maxOf(0L, f.atMs - originMs)}${changed(f)},"bytes":${f.bytes.size},"format":${jsonString(f.format)},"width":${f.width},"height":${f.height}}"""
+      """{"tMs":${maxOf(0L, f.atMs - originMs)}${changed(f)},"bytes":${f.bytes.size},"format":"jpeg","width":${f.width},"height":${f.height}}"""
     }
     return PackedReplay(blob, """{"format":"images","frames":[$points]$more}""", false)
-  }
-
-  private fun jsonString(value: String): String {
-    val sb = StringBuilder(value.length + 2).append('"')
-    for (ch in value) {
-      when {
-        ch == '"' -> sb.append("\\\"")
-        ch == '\\' -> sb.append("\\\\")
-        ch.code < 0x20 -> sb.append(String.format(java.util.Locale.ROOT, "\\u%04x", ch.code))
-        else -> sb.append(ch)
-      }
-    }
-    return sb.append('"').toString()
   }
 
   private class Video(val bytes: ByteArray, val times: List<Int>, val width: Int, val height: Int)

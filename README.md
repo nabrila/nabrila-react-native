@@ -118,6 +118,13 @@ faithfully. The screenshot and the replay mark them with a light veil, a dashed
 edge and the label "Native view", so whoever reads the report knows that part is
 not what the tester saw. Wrap one in `NabrilaMask` to cover it entirely.
 
+## How the app ran
+
+Every report says how the app ran on the tester's phone: when it froze, how long it
+took to answer a tap, to open each screen and to have it complete, how smoothly lists
+moved, and the CPU and memory it used. Times and amounts, never content. Turn it off
+with `performance: false`.
+
 ## Open a report from code
 
 ```ts

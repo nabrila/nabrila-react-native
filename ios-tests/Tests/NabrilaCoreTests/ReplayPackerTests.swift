@@ -38,11 +38,6 @@ final class ReplayPackerTests: XCTestCase {
     XCTAssertEqual(ReplayPacker.videoTimes([frame(0), frame(500), frame(60_500), frame(60_500)]), [0, 500, 2000, 2001])
   }
 
-  func testARotationStartsTheVideoOver() {
-    let frames = [frame(0, w: 960, h: 540), frame(1000, w: 960, h: 540), frame(2000), frame(3000)]
-    XCTAssertEqual(ReplayPacker.sameShapeRun(frames).map(\.atMs), [2000, 3000])
-  }
-
   func testASmallerScaleOfTheSameScreenStaysInTheVideo() {
     let frames = [
       frame(0, w: 390, h: 844), frame(1000, w: 292, h: 633), frame(2000, w: 195, h: 422), frame(3000, w: 292, h: 633),

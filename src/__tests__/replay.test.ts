@@ -1,7 +1,8 @@
 import { describe, expect, it, jest } from '@jest/globals';
-import { fakeNative, makeRuntime } from '../__mocks__/fixtures';
+import { fakeNative, makeRuntime, recordAnswer } from '../__mocks__/fixtures';
 import { EventBuffer, RecordedEvent } from '../core/index.ts';
 import { createNativePorts } from '../native-ports';
+import { captureForReport, sendReport } from '../report';
 import { nativeReplayOptions } from '../replay-options';
 
 describe('nativeReplayOptions', () => {
@@ -91,6 +92,38 @@ describe('the replay port', () => {
 });
 
 describe('the replay switch', () => {
+  it('keeps recording stopped through a form without a replay', async () => {
+    const replayControl = { start: jest.fn(), stop: jest.fn() };
+    const runtime = makeRuntime(fakeNative().native, { replayControl });
+    runtime.start();
+    runtime.paused = true;
+    await captureForReport(runtime);
+    expect(replayControl.stop).toHaveBeenCalledTimes(1);
+    expect(replayControl.start).toHaveBeenCalledTimes(1);
+    runtime.paused = false;
+    expect(replayControl.start).toHaveBeenCalledTimes(2);
+    runtime.dispose();
+  });
+
+  it('retries an oversized seal without the replay, keeping the screenshot', async () => {
+    const fake = fakeNative({
+      takeReplay: async () => ({
+        ref: 'video',
+        bytes: 100,
+        metaJson: '{"format":"mp4","frames":[]}',
+      }),
+    });
+    const seal = jest
+      .spyOn(fake.native, 'sealToOutbox')
+      .mockRejectedValueOnce({ code: 'too_large' });
+    expect(await sendReport(makeRuntime(fake.native))).toMatchObject({ kind: 'sent' });
+    expect(seal.mock.calls.map(([req]) => [req.pngRef, req.replayRef])).toEqual([
+      ['png-1', 'video'],
+      ['png-1', ''],
+    ]);
+    expect(JSON.parse(fake.seals[0]!.manifestJson)).not.toHaveProperty('replay');
+  });
+
   const blocked = {
     upload: jest.fn(async () => ({
       status: 200,
@@ -121,31 +154,16 @@ describe('the replay switch', () => {
     runtime.dispose();
   });
 
-  const answer = (runtime: ReturnType<typeof makeRuntime>) =>
-    runtime.recordHttp({
-      session: runtime.session,
-      method: 'POST',
-      url: 'https://api.test/pay',
-      statusCode: 402,
-      durationMs: 900,
-      reqBytes: null,
-      resBytes: null,
-      reqHeaders: {},
-      resHeaders: {},
-      reqBody: null,
-      resBody: null,
-    });
-
   it('hears of every answer of the network, but not while a report is open', () => {
     const { native } = fakeNative();
     const replayControl = { start: jest.fn(), stop: jest.fn(), answered: jest.fn() };
     const runtime = makeRuntime(native, { replayControl });
     runtime.start();
-    answer(runtime);
-    answer(runtime);
+    recordAnswer(runtime);
+    recordAnswer(runtime);
     expect(replayControl.answered).toHaveBeenCalledTimes(2);
     runtime.paused = true;
-    answer(runtime);
+    recordAnswer(runtime);
     expect(replayControl.answered).toHaveBeenCalledTimes(2);
     runtime.dispose();
   });

@@ -18,8 +18,8 @@ export const MAX_PLAN_WAIT_MS = DAY;
 /** Up to this much is added to a wait for the plan, so a whole team does not come back at 00:00 UTC. */
 export const PLAN_SPREAD_MS = 30 * MINUTE;
 
-const envelopeFile = (name: string) => `${name}.nbr`;
-const stateFile = (name: string) => `${name}.json`;
+export const envelopeFile = (name: string) => `${name}.nbr`;
+export const stateFile = (name: string) => `${name}.json`;
 
 export type PendingFields = {
   key: Uint8Array;
@@ -46,6 +46,8 @@ export class PendingReport {
   expiresAt: string | null = null;
   /** The plan keeps the key and the server does not have it yet. */
   keyPending = false;
+  keyStoredOnServer = false;
+  held = false;
   /** The server's permission to store the key of this report. */
   keyToken: string | null = null;
   /** The tester already saw the link. */
@@ -105,8 +107,8 @@ export class PendingReport {
     options: { retryAfter?: number | null; waitsForPlan?: boolean } = {}
   ): Promise<void> {
     this.attempts++;
-    if (options.waitsForPlan) {
-      this.waitsForPlan = true;
+    this.waitsForPlan = options.waitsForPlan === true;
+    if (this.waitsForPlan) {
       const rawWait = options.retryAfter ?? MAX_PLAN_WAIT_MS;
       const wait = Math.min(Math.max(0, rawWait), MAX_PLAN_WAIT_MS);
       this.nextAt = this.outbox.clock() + wait + Math.round(PLAN_SPREAD_MS * this.outbox.random());
@@ -145,12 +147,16 @@ export class PendingReport {
     id: string;
     expiresAt: string | null;
     keyPending: boolean;
+    keyStoredOnServer?: boolean;
+    held?: boolean;
     shown: boolean;
     keyToken: string | null;
   }): Promise<void> {
     this.sentId = args.id;
     this.expiresAt = args.expiresAt;
     this.keyPending = args.keyPending;
+    this.keyStoredOnServer = args.keyStoredOnServer === true;
+    this.held = args.held === true;
     this.keyToken = args.keyPending ? args.keyToken : null;
     this.shown = args.shown;
     this.attempts = 0;
@@ -161,7 +167,11 @@ export class PendingReport {
   }
 
   /** Saves `shown` and `keyPending`, merging with the latest on-disk state, and deletes once settled. */
-  async update(changes: { shown?: boolean; keyPending?: boolean }): Promise<void> {
+  async update(changes: {
+    shown?: boolean;
+    keyPending?: boolean;
+    keyStoredOnServer?: boolean;
+  }): Promise<void> {
     return this.outbox.serial(async () => {
       const text = await this.outbox.files.readText(stateFile(this.name));
       if (text === null) return;
@@ -171,6 +181,8 @@ export class PendingReport {
         this.expiresAt = latest.expiresAt;
         this.shown = latest.shown;
         this.keyPending = latest.keyPending;
+        this.keyStoredOnServer = latest.keyStoredOnServer;
+        this.held = latest.held;
         this.keyToken = latest.keyToken;
         this.attempts = latest.attempts;
         this.nextAt = latest.nextAt;
@@ -178,6 +190,8 @@ export class PendingReport {
       }
       if (changes.shown !== undefined) this.shown = changes.shown;
       if (changes.keyPending !== undefined) this.keyPending = changes.keyPending;
+      if (changes.keyStoredOnServer !== undefined)
+        this.keyStoredOnServer = changes.keyStoredOnServer;
       if (!this.keyPending) this.keyToken = null;
       if (this.settled) return this.outbox.removeFiles(this.name);
       await this.write();
@@ -211,6 +225,8 @@ export class PendingReport {
         sentId: this.sentId,
         expiresAt: this.expiresAt,
         keyPending: this.keyPending,
+        ...(this.keyStoredOnServer && { keyStoredOnServer: true }),
+        ...(this.held && { held: true }),
         keyToken: this.keyToken,
         shown: this.shown,
         ...(this.waitsForPlan ? { waitsForPlan: true } : {}),
@@ -256,6 +272,8 @@ export class PendingReport {
       report.sentId = sentId;
       report.expiresAt = typeof json.expiresAt === 'string' ? json.expiresAt : null;
       report.keyPending = json.keyPending === true;
+      report.keyStoredOnServer = json.keyStoredOnServer === true;
+      report.held = json.held === true;
       report.keyToken = typeof json.keyToken === 'string' ? json.keyToken : null;
       report.shown = json.shown === true;
       report.waitsForPlan = json.waitsForPlan === true;

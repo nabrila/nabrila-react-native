@@ -2,10 +2,45 @@ import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { FlowStrings as Strings } from './strings-type.ts';
 import { colors, radii, softText, title } from './style.ts';
 
-/** "Discard the report?", asked when closing would lose what the person made. */
-export function DiscardDialog(props: {
+type Props = {
   s: Strings;
   visible: boolean;
+  onKeep: () => void;
+  onDiscard: () => void;
+};
+
+/** "Discard the report?", asked when closing would lose what the person made. */
+export function DiscardDialog({ s, ...rest }: Props) {
+  return (
+    <Question
+      {...rest}
+      title={s.discardTitle}
+      body={s.discardBody}
+      stay={s.keepEditing}
+      leave={s.discard}
+    />
+  );
+}
+
+/** "Close without the link?", asked when it was neither copied nor shared. */
+export function CloseDialog({ s, kept, ...rest }: Props & { kept: boolean }) {
+  return (
+    <Question
+      {...rest}
+      title={s.closeTitle}
+      body={kept ? s.closeBody : s.closeBodyLost}
+      stay={s.back}
+      leave={s.close}
+    />
+  );
+}
+
+function Question(props: {
+  visible: boolean;
+  title: string;
+  body: string;
+  stay: string;
+  leave: string;
   onKeep: () => void;
   onDiscard: () => void;
 }) {
@@ -14,25 +49,25 @@ export function DiscardDialog(props: {
       <View style={styles.backdrop}>
         <View style={styles.dialog} accessibilityViewIsModal>
           <Text style={title} accessibilityRole="header">
-            {props.s.discardTitle}
+            {props.title}
           </Text>
-          <Text style={softText}>{props.s.discardBody}</Text>
+          <Text style={softText}>{props.body}</Text>
           <View style={styles.actions}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={props.s.keepEditing}
+              accessibilityLabel={props.stay}
               onPress={props.onKeep}
               style={styles.action}
             >
-              <Text style={styles.keep}>{props.s.keepEditing}</Text>
+              <Text style={styles.keep}>{props.stay}</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={props.s.discard}
+              accessibilityLabel={props.leave}
               onPress={props.onDiscard}
               style={styles.action}
             >
-              <Text style={styles.discard}>{props.s.discard}</Text>
+              <Text style={styles.discard}>{props.leave}</Text>
             </Pressable>
           </View>
         </View>

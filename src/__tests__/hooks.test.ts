@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { formatArgs, installConsoleHook } from '../hooks/console';
 import { installErrorHook } from '../hooks/errors';
 import { CallsOnTheWay } from '../hooks/waiting';
-import { installXhrHook, utf8Length, type HttpCall } from '../hooks/xhr';
+import { installXhrHook, type HttpCall } from '../hooks/xhr';
 
 const fakeConsole = () =>
   ({
@@ -223,6 +223,52 @@ describe('XMLHttpRequest hook', () => {
     undo();
   });
 
+  it('reads the answer of `fetch`, a blob, without touching it', () => {
+    const slices: unknown[][] = [];
+    const read: unknown[] = [];
+    class FakeReader {
+      result: unknown = null;
+      onload: (() => void) | null = null;
+      readAsText(blob: unknown) {
+        read.push(blob);
+        this.result = '{"address":null}\uFFFD';
+        this.onload?.();
+      }
+    }
+    const saved = globalThis.FileReader;
+    (globalThis as { FileReader?: unknown }).FileReader = FakeReader;
+    const answer = (size: number, contentType: string, captureBodies = true) => {
+      const calls: HttpCall[] = [];
+      const undo = hook((call) => calls.push(call), captureBodies);
+      const xhr = new FakeXhr() as FakeXhr & { response?: unknown };
+      xhr.open('GET', 'https://api.test/orders');
+      xhr.responseType = 'blob';
+      xhr.send();
+      const slice = (...args: unknown[]) => (slices.push(args), 'part');
+      xhr.response = { size, slice };
+      xhr.headers = `content-type: ${contentType}`;
+      xhr.finish(200);
+      undo();
+      const bodies: string[] = [];
+      calls[0]?.readBody?.((text) => bodies.push(text));
+      return { call: calls[0], bodies, blob: xhr.response };
+    };
+    try {
+      const small = answer(16, 'application/json');
+      expect(small.call).toMatchObject({ resBody: null, resBytes: 16 });
+      expect(small.bodies).toEqual(['{"address":null}\uFFFD']);
+      expect(read).toEqual([small.blob]);
+      // A long one is read only from its start, and a character cut in half is left out.
+      expect(answer(70_000, 'application/json').bodies).toEqual(['{"address":null}']);
+      expect(slices).toEqual([[0, 65_536]]);
+      expect(answer(16, 'image/png').call?.readBody).toBeUndefined();
+      expect(answer(16, 'application/json', false).call?.readBody).toBeUndefined();
+      expect(read).toHaveLength(2);
+    } finally {
+      globalThis.FileReader = saved;
+    }
+  });
+
   it('never breaks the app: a failing recorder is ignored and the original error still propagates', () => {
     const undo = hook(() => {
       throw new Error('recorder broke');
@@ -330,9 +376,5 @@ describe('XMLHttpRequest hook', () => {
       );
       undo();
     });
-  });
-
-  it('counts UTF-8 bytes', () => {
-    expect(utf8Length('aé€😀')).toBe(1 + 2 + 3 + 4);
   });
 });

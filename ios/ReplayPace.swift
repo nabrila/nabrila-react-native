@@ -121,6 +121,12 @@ struct ReplayPace {
     if !idle { answeredMs = nowMs }
   }
 
+  /// The answer did not change the layer tree. The next interval still checks for a delayed update.
+  mutating func unchanged() {
+    if answeredMs != nil { idle = true }
+    answeredMs = nil
+  }
+
   /// Milliseconds until the picture of what the network answered; nil when there is none to take, or
   /// it would be old news by then.
   func newsInMs(nowMs: Int, mode: ReplayMode) -> Int? {

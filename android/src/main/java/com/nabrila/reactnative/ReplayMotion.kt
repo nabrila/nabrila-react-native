@@ -41,13 +41,13 @@ internal class ReplayMotion(
   private var lookingAgain = false
 
   /** Whether something is on the move: a picture taken now is of the last frame, not of this instant. */
-  val moving: Boolean @Synchronized get() = lists.moving || screens.active
+  val moving: Boolean @Synchronized get() = !off && (lists.moving || screens.active)
 
   /** How much of itself the most scrolled list moved since the last picture; null when none moves. */
-  val travelled: Double? @Synchronized get() = lists.travelled
+  val travelled: Double? @Synchronized get() = if (off) null else lists.travelled
 
   /** For how long a screen has been coming or going; null when a picture taken now would not show two of them half way. */
-  val screenMovingMs: Long? @Synchronized get() = screens.holdsFor(now())
+  val screenMovingMs: Long? @Synchronized get() = if (off) null else screens.holdsFor(now())
 
   /** Right after a frame made for [frameMs] on the app's clock and [atMs] on the one of the pictures. */
   fun onFrame(decor: View, frameMs: Long, atMs: Long) = guarded {

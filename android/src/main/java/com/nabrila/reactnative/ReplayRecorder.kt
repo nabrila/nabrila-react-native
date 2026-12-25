@@ -7,6 +7,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.Window
 import com.nabrila.core.PaceStore
 import com.nabrila.core.PhoneClass
@@ -14,6 +15,7 @@ import com.nabrila.core.ReplayBuffer
 import com.nabrila.core.ReplayFrame
 import com.nabrila.core.Signals
 import java.io.ByteArrayOutputStream
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executor
 
 /** How the replay records; the same options and defaults as `NabrilaReplay` in the Flutter SDK. */
@@ -23,7 +25,6 @@ internal class ReplayConfig(
   val maxMemoryBytes: Int = 6_000_000,
   val maxSide: Int = 1440,
   val imageQuality: Int = 45,
-  val videoQuality: Double = 0.5,
   val maskAllText: Boolean = false,
   val maskAllImages: Boolean = false,
 )
@@ -65,6 +66,8 @@ internal class ReplayRecorder(
   /** Where what the governor learns about the phone is kept, if anywhere. */
   private val paces: PaceStore? = null,
 ) {
+  /** Told how long, in ns, a picture has just held the main thread. */
+  var onOwnWork: ((Long) -> Unit)? = null
   private val handler = Handler(Looper.getMainLooper())
   /** The one spare picture between frames; freed by stop and pause. */
   private val spare = ReusePool<Bitmap>(
@@ -80,6 +83,8 @@ internal class ReplayRecorder(
   @Volatile private var paused = false
   @Volatile private var busy = false
   @Volatile private var dirty = true
+  /** One more attempt for a failed copy, even if the app draws nothing else. Main thread. */
+  private var retryCopy = false
   private val hold = TransitionHold(stepMs = 50, limitMs = LONGEST_HOLD_MS)
   /** Times a frame was due and none was taken because a screen was moving. */
   @Volatile var skippedFrozen = 0
@@ -105,8 +110,6 @@ internal class ReplayRecorder(
   /** When [check] is due, so that a frame drawn before then has nothing to do. */
   private var checkAtMs = Long.MAX_VALUE
 
-  val running get() = config != null
-
   /** Safe to repeat: a second start while running changes nothing. */
   fun start(options: ReplayConfig) {
     if (config != null) return
@@ -119,12 +122,13 @@ internal class ReplayRecorder(
     adaptation?.let { inBackground { it.begin() } }
     paused = false
     dirty = true
+    retryCopy = false
     hold.clear()
     capture.watched = MaskOptions(options.maskAllText, options.maskAllImages)
     capture.onFrame = ::drawn
     capture.onLists = motion::onLists
     capture.onTouch = ::touched
-    capture.onFocus = ::backInFront
+    capture.onFocus = ::focusChanged
     pace = ReplayPace(options.frameIntervalMs.coerceAtLeast(MIN_INTERVAL_MS))
     // The first picture comes after a whole interval: the app is still opening.
     pace.asked(clock())
@@ -141,6 +145,7 @@ internal class ReplayRecorder(
 
   /** The app is no longer in front: what was moving ends here, not when somebody comes back. */
   fun detach() {
+    stopWatchingDialog()
     motion.rest()
     remember()
   }
@@ -172,6 +177,7 @@ internal class ReplayRecorder(
     capture.onLists = null
     capture.onTouch = null
     capture.onFocus = null
+    stopWatchingDialog()
     capture.watched = MaskOptions()
     motion.clear()
     spare.clear()
@@ -258,7 +264,47 @@ internal class ReplayRecorder(
     wake()
   }
 
-  /** Whatever was over the app is gone (a dialog, another app): what it left is another screen. */
+  private val dialogFrames = FrameWatch { _, _ ->
+    dirty = true
+    pace.painted(clock())
+    wake()
+  }
+  private var dialogRoot = WeakReference<View>(null)
+  private val dialogFocus = ViewTreeObserver.OnWindowFocusChangeListener { focusChanged() }
+  private val checkFocus = Runnable {
+    val act = activity() ?: return@Runnable
+    if (config != null && inFront(act)) backInFront()
+  }
+
+  private fun stopWatchingDialog() {
+    dialogRoot.get()?.viewTreeObserver?.let { if (it.isAlive) it.removeOnWindowFocusChangeListener(dialogFocus) }
+    dialogRoot.clear()
+    dialogFrames.unwatch()
+    handler.removeCallbacks(checkFocus)
+  }
+
+  private fun focusChanged() {
+    // The old window can lose focus before the new one receives it.
+    handler.removeCallbacks(checkFocus)
+    handler.post(checkFocus)
+  }
+
+  private fun inFront(activity: Activity): Boolean {
+    val focused = activity.window.decorView.hasWindowFocus()
+    val roots = if (focused) emptyList() else dialogsOf(activity)
+    val dialog = roots.lastOrNull { it.hasWindowFocus() } ?: roots.lastOrNull()
+    if (dialogRoot.get() !== dialog) {
+      stopWatchingDialog()
+      if (dialog != null) {
+        dialogRoot = WeakReference(dialog)
+        dialog.viewTreeObserver.addOnWindowFocusChangeListener(dialogFocus)
+        dialogFrames.watch(dialog)
+      }
+    }
+    return focused || dialog?.hasWindowFocus() == true
+  }
+
+  /** A window gained focus: it may show a different screen. */
   private fun backInFront() {
     dirty = true
     hold.clear()
@@ -277,7 +323,7 @@ internal class ReplayRecorder(
    */
   private fun wake(here: Boolean = false) {
     val options = config ?: return
-    if (paused || busy || !(dirty || pace.anchor)) return
+    if (paused || busy || !(dirty || pace.anchor || retryCopy)) return
     val waitMs = maxOf(dueIn(), capture.darkInMs)
     if (here && waitMs == 0L) return take(options)
     val at = SystemClock.uptimeMillis() + waitMs
@@ -312,9 +358,11 @@ internal class ReplayRecorder(
     pace.asked(clock(), intervalMs(), motion.travelled)
     val act = activity()
     val decor = act?.window?.decorView
-    if (mode?.paused == true || act == null || decor == null || !decor.hasWindowFocus()) return
+    if (mode?.paused == true || act == null || decor == null || !inFront(act)) return
     val density = act.resources.displayMetrics.density.toDouble()
     val side = pictureSide(maxOf(decor.width, decor.height), density, options.maxSide, mode?.scale ?: 1.0).coerceAtLeast(MIN_SIDE)
+    val canRetry = dirty || !retryCopy
+    retryCopy = false
     dirty = false
     busy = true
     val gen = synchronized(lock) { generation }
@@ -323,16 +371,33 @@ internal class ReplayRecorder(
     // What is on the move is where the last frame left it, not where it is by now.
     val atMs = if (motion.moving) frameAtMs else clock()
     val changedAtMs = pace.changedBy(atMs, synchronized(lock) { buffer?.lastAtMs }, capture.pressedAtMs?.let(frameClock::wallOf))
+    fun failed() {
+      handler.post {
+        busy = false
+        if (this.pace === pace && config != null && !paused && canRetry) {
+          retryCopy = true
+          if (keep) pace.again()
+        }
+        wake()
+      }
+    }
     val mainNs = capture.start(
       act, side, capture.watched,
       reuse = { w, h -> spare.take(w, h) },
       // A screen that never stops animating must not stop the replay when it takes nothing hidden with it.
       evenIfAnimating = hold.expired(SystemClock.uptimeMillis()),
-      onRecheck = { ns -> cost.add(ns / 1e6) },
+      onRecheck = { ns ->
+        cost.add(ns / 1e6)
+        onOwnWork?.invoke(ns)
+      },
     ) { bitmap, error ->
       if (bitmap == null) {
-        busy = false
-        handler.post { if (error is ScreenMoving) retryWhenStill(keep) else wake() }
+        if (error is ScreenMoving) {
+          busy = false
+          handler.post { retryWhenStill(keep) }
+        } else {
+          failed()
+        }
       } else {
         // What the app felt: only the main thread's share (reading the views and asking for the
         // copy), not the wait for the copy nor the painting, which run on the capture thread.
@@ -353,12 +418,13 @@ internal class ReplayRecorder(
           }
         } catch (_: Throwable) {
           bitmap.recycle()
-          busy = false
+          failed()
         }
       }
     }
     motion.pictured()
     cost.measured(mainNs / 1e6)
+    onOwnWork?.invoke(mainNs)
     if (!capture.moving) hold.clear()
   }
 

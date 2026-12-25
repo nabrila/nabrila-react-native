@@ -8,15 +8,13 @@ export function RoundButton(props: {
   label: string;
   onPress?: () => void;
   glass?: boolean;
-  disabled?: boolean;
 }) {
   const framed = props.glass ?? true;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={props.label}
-      accessibilityState={{ disabled: props.disabled === true }}
-      disabled={props.disabled}
+      accessibilityState={{ disabled: false }}
       onPress={props.onPress}
       hitSlop={4}
       style={[styles.round, framed ? glass : styles.roundFlat]}
@@ -40,14 +38,13 @@ export function PrimaryButton(props: { label: string; onPress: () => void; style
   );
 }
 
-/** A quiet action: outlined, or plain text. */
-export function SecondaryButton(props: { label: string; onPress: () => void; outlined?: boolean }) {
+export function SecondaryButton(props: { label: string; onPress: () => void }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={props.label}
       onPress={props.onPress}
-      style={[styles.secondary, props.outlined && styles.outlined]}
+      style={styles.secondary}
     >
       <Text style={styles.secondaryText}>{props.label}</Text>
     </Pressable>
@@ -55,10 +52,10 @@ export function SecondaryButton(props: { label: string; onPress: () => void; out
 }
 
 /** Where the person is: a long dot for the current step. */
-export function StepDots({ step, count = 2 }: { step: number; count?: number }) {
+export function StepDots({ step }: { step: number }) {
   return (
     <View style={styles.dots} importantForAccessibility="no-hide-descendants">
-      {Array.from({ length: count }, (_, i) => (
+      {[0, 1].map((i) => (
         <View key={i} style={[styles.dot, i === step ? styles.dotActive : styles.dotIdle]} />
       ))}
     </View>
@@ -112,7 +109,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  outlined: { borderWidth: 1, borderColor: colors.night500 },
   secondaryText: {
     color: colors.accent,
     fontSize: tokens.fontSizes.button,

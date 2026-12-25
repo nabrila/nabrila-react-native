@@ -82,6 +82,8 @@ export type ManifestInput = {
   context?: ReadonlyMap<string, string>;
   /** Where the replay's `tMs` count from: the events count from there too. */
   origin?: number | null;
+  /** How the app ran (architecture.md, section 3.19), already in the shape of the report. */
+  performance?: Record<string, unknown> | null;
 };
 
 export function buildManifest(input: ManifestInput): Record<string, unknown> {
@@ -119,5 +121,6 @@ export function buildManifest(input: ManifestInput): Record<string, unknown> {
       ...(device.locale === null ? {} : { locale: clip(device.locale, 20) }),
     },
     events: input.events.toJson(input.origin),
+    ...(input.performance ? { performance: input.performance } : {}),
   };
 }

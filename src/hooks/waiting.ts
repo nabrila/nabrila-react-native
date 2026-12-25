@@ -44,6 +44,11 @@ export class CallsOnTheWay {
     this.calls.clear();
   }
 
+  /** When each one went out. */
+  starts(): number[] {
+    return Array.from(this.calls, (call) => call.at);
+  }
+
   /** The ones a report tells apart, with what was known of their answer `now`. */
   waiting(now: number): { call: CallOnTheWay; status: number | null }[] {
     const told: { call: CallOnTheWay; status: number | null }[] = [];

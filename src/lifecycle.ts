@@ -1,4 +1,4 @@
-import { AppState, NativeModules, Platform } from 'react-native';
+import { AppState, DeviceEventEmitter, NativeModules, Platform } from 'react-native';
 import { devScriptUrl, isIgnoredUrl } from './hooks/ignored-urls.ts';
 import { DEFAULT_ENDPOINT, clearSavedEvents, commitOf, type PlatformPorts } from './core/index.ts';
 import { parseUrl } from './core/url.ts';
@@ -21,12 +21,12 @@ import {
 import { session } from './session.ts';
 import { requestOpen } from './flow/open-flow.ts';
 import { subscribeShake } from './shake.ts';
-import { flowCapabilities } from './flow/capabilities.ts';
 import { loadNative } from './native.ts';
 import { createNativePorts } from './native-ports.ts';
 import type { Spec } from './NativeNabrila.ts';
 import { NO_MARK, nativeViewMark } from './native-view-mark.ts';
 import { nativeReplayOptions } from './replay-options.ts';
+import { PerformanceMeter, type NativeMeter } from './performance/meter.ts';
 import { NabrilaRuntime } from './runtime.ts';
 import type { NabrilaOptions } from './types.ts';
 
@@ -92,6 +92,17 @@ export async function discardSavedReports(): Promise<void> {
   } catch {
     // Never break the app.
   }
+}
+
+/** An older native build may lack these methods: the report then goes without how the app ran. */
+function nativeMeter(native: Spec): NativeMeter {
+  return {
+    start: () => tryNative(() => native.startPerformance()),
+    stop: () => tryNative(() => native.stopPerformance()),
+    pause: () => tryNative(() => native.pausePerformance()),
+    resume: () => tryNative(() => native.resumePerformance()),
+    read: () => native.readPerformance(),
+  };
 }
 
 const OFF_NOTICE =
@@ -167,7 +178,20 @@ function startSdk(options: NabrilaOptions): void {
       },
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       log: dev,
-      flow: flowCapabilities(native),
+      flow: {
+        attachmentUri: (ref) => native.attachmentUri(ref),
+        copySecret: (text) => native.copySensitive(text),
+      },
+      performance:
+        options.performance === false
+          ? undefined
+          : new PerformanceMeter({
+              native: nativeMeter(native),
+              now: Date.now,
+              debug: __DEV__,
+              set: (run, ms) => setTimeout(guarded(run), ms),
+              clear: (handle) => clearTimeout(handle as number),
+            }),
       replayControl: replay
         ? {
             // An older native build may lack them: the SDK then records no replay.
@@ -237,6 +261,11 @@ function hook(runtime: NabrilaRuntime, watchNetwork: boolean): () => void {
     runtime.recordLog(level, message, stack)
   );
   teardown.push(() => session().errorHook?.uninstall());
+  // Only listened to, beside `BackHandler`: what the button does is still up to the app.
+  const back = DeviceEventEmitter.addListener('hardwareBackPress', () =>
+    guard(() => runtime.backPressed(), undefined)
+  );
+  teardown.push(() => back.remove());
   if (watchNetwork) {
     const network: XhrHookOptions = {
       now: () => runtime.now(),
@@ -290,6 +319,8 @@ function hook(runtime: NabrilaRuntime, watchNetwork: boolean): () => void {
   const subscription = AppState.addEventListener(
     'change',
     guarded((state) => {
+      // iOS says `inactive` with the app still in sight, under an alert or the notifications.
+      runtime.deps.performance?.setAway(state === 'background');
       if (state === 'background' || state === 'inactive') {
         // Stop the accelerometer while away so it never drains battery or fires in background.
         stopShake();

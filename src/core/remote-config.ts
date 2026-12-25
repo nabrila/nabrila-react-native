@@ -79,12 +79,8 @@ export class RemoteConfig {
    * at once and even offline. On when nothing is kept. Never throws.
    */
   async saved(): Promise<SdkSwitch> {
-    try {
-      const kept = await this.read();
-      return kept !== null && kept.appKey === this.options.upload.appKey ? kept.sdk : SDK_ON;
-    } catch {
-      return SDK_ON;
-    }
+    const kept = await this.read();
+    return kept !== null && kept.appKey === this.options.upload.appKey ? kept.sdk : SDK_ON;
   }
 
   /**
@@ -135,7 +131,7 @@ export class RemoteConfig {
 
   private async fetch(): Promise<Kept | null> {
     const { upload } = this.options;
-    const response = await sendJson(upload, 'GET', `${upload.endpoint}/api/v1/config`);
+    const response = await sendJson(upload, `${upload.endpoint}/api/v1/config`);
     if (response.status !== 200) return null;
     const json: unknown = JSON.parse(response.body);
     if (typeof json !== 'object' || json === null || Array.isArray(json)) return null;

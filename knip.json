@@ -11,12 +11,7 @@
     "example": {
       "entry": ["src/**/*.{ts,tsx}"],
       "project": ["src/**/*.{ts,tsx}"],
-      "ignoreDependencies": [
-        "@babel/preset-env",
-        "@babel/runtime",
-        "@react-native/typescript-config",
-        "metro-config"
-      ]
+      "ignoreDependencies": ["@babel/runtime", "metro-config"]
     }
   }
 }

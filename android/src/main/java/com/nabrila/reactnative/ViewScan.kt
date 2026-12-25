@@ -59,6 +59,17 @@ internal class ViewScan(private val maskId: Int, private val onMask: (View) -> U
   fun isMask(view: View, options: MaskOptions): Boolean = isMarked(view) ||
     view is EditText || (options.text && view is TextView) || (options.images && view is ImageView)
 
+  /**
+   * What hides each of [masks]. When [whole], those the app marked are one box each, which says nothing of
+   * what may be lit in them ([wholeBoxes]).
+   */
+  fun boxesOf(masks: List<View>, whole: Boolean, step: Int): List<List<IntArray>> {
+    if (!whole) return masks.map(::boxesOf)
+    val marked = masks.filter(::isMarked)
+    val boxes = marked.zip(wholeBoxes(marked.map(::litReachOf), step)).toMap()
+    return masks.map { if (it in boxes) listOfNotNull(boxes[it]) else boxesOf(it) }
+  }
+
   /** Whether the app itself marked [view] to be hidden. */
   fun isMarked(view: View): Boolean =
     // React Native keeps `nativeID` as a view tag; `accessibilityLabel` becomes the description.

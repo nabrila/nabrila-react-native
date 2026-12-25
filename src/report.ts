@@ -6,7 +6,6 @@ import {
   replayBudget,
   sealRequestFor,
   type AppInfo,
-  type Attachment,
   type DeviceInfo,
   type ManifestInput,
   type ReplayTake,
@@ -14,6 +13,7 @@ import {
   type Screenshot,
 } from './core/index.ts';
 import { NativeError } from './native-ports.ts';
+import type { Reading } from './performance/meter.ts';
 import type { NabrilaRuntime } from './runtime.ts';
 import type { OpenResult } from './types.ts';
 import { SDK_VERSION } from './version.ts';
@@ -85,6 +85,8 @@ export type EventsSnapshot = {
   capturedAt: number;
   activeRoute: string | null;
   context: ReadonlyMap<string, string>;
+  /** How the app ran; never rejects. */
+  performance?: Promise<Reading | null>;
 };
 
 /** Copies what the runtime recorded up to now. */
@@ -97,6 +99,9 @@ export function freezeEvents(runtime: NabrilaRuntime): EventsSnapshot {
     capturedAt: runtime.deps.ports.clock(),
     activeRoute: runtime.activeRoute,
     context: new Map(runtime.context),
+    performance: orNull(
+      async () => (await runtime.deps.performance?.read(runtime.onTheWay.starts())) ?? null
+    ),
   };
 }
 
@@ -110,6 +115,7 @@ export async function captureForReport(runtime: NabrilaRuntime): Promise<Capture
   const replay = runtime.replayOn
     ? await orNull(() => ports.replay.take(replayBudget(png?.bytes ?? 0)))
     : null;
+  if (!replay && runtime.paused) runtime.resetReplay();
   return { png, replay };
 }
 
@@ -129,20 +135,32 @@ export async function sealCaptured(
 ): Promise<PendingReport> {
   const { ports } = runtime.deps;
   const device = (await orNull(() => ports.device.info())) ?? fallbackDevice();
-  const manifest = buildManifest({
-    ...manifestInput(runtime, input, await appInfo(runtime), device, snapshot),
-    origin: captured.replay?.originMs,
-  });
-  return runtime.delivery.keep((name) =>
-    ports.seal.sealToOutbox(
-      sealRequestFor({
-        name,
-        manifest,
-        png: captured.png as Attachment | null,
-        replay: captured.replay,
-      })
-    )
+  const parts = manifestInput(runtime, input, await appInfo(runtime), device, snapshot);
+  const origin = Math.min(
+    parts.events.origin ?? parts.capturedAt,
+    captured.replay?.originMs ?? Infinity
   );
+  const reading = await snapshot?.performance;
+  const manifest = buildManifest({
+    ...parts,
+    origin,
+    performance: await orNull(async () => reading?.(origin) ?? null),
+  });
+  return runtime.delivery.keep(async (name) => {
+    const seal = (replay: ReplayTake | null) =>
+      ports.seal.sealToOutbox(sealRequestFor({ name, manifest, png: captured.png, replay }));
+    try {
+      return await seal(captured.replay);
+    } catch (error) {
+      if (
+        !captured.replay ||
+        !(error instanceof NativeError || error instanceof EnvelopeTooLargeError) ||
+        error.code !== 'too_large'
+      )
+        throw error;
+      return seal(null);
+    }
+  });
 }
 
 /**

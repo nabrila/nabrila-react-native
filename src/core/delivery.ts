@@ -309,7 +309,8 @@ export class ReportDelivery {
         id,
         link: buildShareLink({ id, key: pending.key, origin: pending.endpoint }),
         expiresAt: pending.expiresAt,
-        keyStoredOnServer: !pending.keyPending,
+        keyStoredOnServer: pending.keyStoredOnServer,
+        held: pending.held,
         keyCustodyFailed: pending.keyPending,
         keyToken: null,
       },
@@ -336,7 +337,7 @@ export class ReportDelivery {
     if (outcome === 'failed') return pending.failed();
     if (outcome === 'refused')
       this.config.log?.(`the server refused the key of ${pending.sentId}.`);
-    await pending.update({ keyPending: false });
+    await pending.update({ keyPending: false, keyStoredOnServer: outcome === 'stored' });
   }
 
   private async scheduleNext(): Promise<void> {

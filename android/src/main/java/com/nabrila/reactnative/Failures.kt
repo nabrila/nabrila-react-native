@@ -8,7 +8,6 @@ import java.net.SocketTimeoutException
 internal class NativeFailure(val code: String, message: String?, cause: Throwable? = null) :
   Exception(message ?: code, cause) {
   companion object {
-    const val UNSUPPORTED = "unsupported"
     const val CAPTURE_FAILED = "capture_failed"
     const val TOO_LARGE = "too_large"
     const val IO = "io"

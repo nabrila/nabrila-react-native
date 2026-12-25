@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { Platform, Text } from 'react-native';
+import { DeviceEventEmitter, Platform, Text } from 'react-native';
 import { render, screen } from '@testing-library/react-native';
-import { fakeNative, makeRuntime, unsupported } from '../__mocks__/fixtures';
+import { fakeNative, makeRuntime, recordAnswer, unsupported } from '../__mocks__/fixtures';
 import { parseManifest } from '../engine/report-schema';
 import { stop } from '../lifecycle';
 import { Nabrila } from '../Nabrila';
@@ -70,6 +70,63 @@ describe('Nabrila.start', () => {
     expect(screen.getByText('app')).toBeTruthy();
   });
 
+  it("knows the phone's back button, whoever hears it first", () => {
+    mockCurrent = fakeNative().native;
+    Nabrila.start(KEY);
+    const runtime = NabrilaRuntime.current!;
+    let now = 10_000;
+    jest.spyOn(runtime, 'now').mockImplementation(() => now);
+    const press = () => DeviceEventEmitter.emit('hardwareBackPress');
+    const byPhone = () => runtime.buffer.last?.fields.system === true;
+    Nabrila.setRoute('/cart');
+    now += 5000;
+    press();
+    Nabrila.setRoute('/home');
+    expect(byPhone()).toBe(true);
+    // Only the screen it led to.
+    Nabrila.setRoute('/cart');
+    expect(byPhone()).toBe(false);
+    now += 5000;
+    // The app's own listener ran before the SDK's.
+    Nabrila.setRoute('/home');
+    press();
+    expect(byPhone()).toBe(true);
+    // One that changed nothing says nothing of a later screen.
+    now += 5000;
+    press();
+    now += 5000;
+    Nabrila.setRoute('/cart');
+    expect(byPhone()).toBe(false);
+    stop();
+    expect(() => press()).not.toThrow();
+  });
+
+  it('keeps the answer of `fetch` when its text arrives, redacted', () => {
+    mockCurrent = fakeNative().native;
+    Nabrila.start({ ...KEY, network: { captureBodies: true } });
+    const runtime = NabrilaRuntime.current!;
+    let arrive: (text: string) => void = () => undefined;
+    runtime.recordHttp({
+      session: runtime.session,
+      method: 'GET',
+      url: 'https://api.test/orders',
+      statusCode: 200,
+      durationMs: 9,
+      reqBytes: null,
+      resBytes: 40,
+      reqHeaders: {},
+      resHeaders: { 'content-type': 'application/json' },
+      reqBody: null,
+      resBody: null,
+      readBody: (done) => (arrive = done),
+    });
+    const { fields } = runtime.buffer.last!;
+    expect(fields.resBodyPreview).toBeUndefined();
+    arrive('{"id":"A-1043","password":"hunter2"}');
+    expect(fields.resBodyPreview).toContain('A-1043');
+    expect(fields.resBodyPreview).not.toContain('hunter2');
+  });
+
   it('tells the recorder that the network answered, unless its native build is older', () => {
     const { native } = fakeNative();
     mockCurrent = native;
@@ -77,24 +134,10 @@ describe('Nabrila.start', () => {
     const { warn } = console;
     Nabrila.start(KEY);
     const runtime = NabrilaRuntime.current!;
-    const answer = () =>
-      runtime.recordHttp({
-        session: runtime.session,
-        method: 'POST',
-        url: 'https://api.test/pay',
-        statusCode: 402,
-        durationMs: 900,
-        reqBytes: null,
-        resBytes: null,
-        reqHeaders: {},
-        resHeaders: {},
-        reqBody: null,
-        resBody: null,
-      });
-    answer();
+    recordAnswer(runtime);
     expect(answered).toHaveBeenCalledTimes(1);
     delete (native as Partial<Spec>).replayAnswered;
-    answer();
+    recordAnswer(runtime);
     expect(runtime.buffer.snapshot().filter((event) => event.kind === 'http')).toHaveLength(2);
     expect(warn).not.toHaveBeenCalled();
   });

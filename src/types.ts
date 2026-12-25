@@ -29,6 +29,11 @@ export type NabrilaOptions = {
   /** Shaking the phone opens the report too. Default `true`. */
   shake?: boolean;
   replay?: NabrilaReplayOptions;
+  /**
+   * How the app ran goes with every report: freezes, answers to taps, how smoothly each screen
+   * moved, CPU and memory. Default `true`.
+   */
+  performance?: boolean;
   /** `false` turns the `XMLHttpRequest` patch off. */
   network?: boolean | NabrilaNetworkOptions;
   /** Must be `https://` (a local `http://` server is allowed in development). */

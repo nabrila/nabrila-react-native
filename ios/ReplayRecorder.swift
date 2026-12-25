@@ -16,7 +16,7 @@ struct ReplayConfig {
 
 /// Keeps the last moments of the app as small masked JPEGs, in memory. It copies the app's own
 /// window (`drawHierarchy`, through `ScreenCapture`), so the phone asks for no permission and
-/// nothing outside the app is seen. A picture is taken once per interval while the app is active, and
+/// nothing outside the app is seen. A change is checked once per interval while the app is active, and
 /// a picture that repeats the last one is dropped, so an idle app stores nothing. Something that moves
 /// (`motion`) asks for more, within `ReplayPace`. Masks are painted on the copy, never on screen.
 /// Frames never touch the disk or the network until a report takes them.
@@ -27,6 +27,8 @@ final class ReplayRecorder {
   /// Pictures are never above this density: past it they weigh more and show nothing else.
   static let mostDensity: CGFloat = 1.5
 
+  /// Told how long, in ms, a picture has just held the main thread.
+  var onOwnWork: (Double) -> Void = { _ in }
   private var config: ReplayConfig?
   private var timer: Timer?
   /// The next picture that something asked for.
@@ -35,6 +37,8 @@ final class ReplayRecorder {
   /// How the app moves between two pictures.
   let motion = ReplayMotion()
   private let copier = WindowCopier()
+  var windowCopies: Int { copier.copies }
+  private var lastStamp: Int?
   private var paused = false
   private var busy = false
   private var hold = TransitionHold(stepMs: 100, limitMs: 1500)
@@ -52,8 +56,6 @@ final class ReplayRecorder {
   private let store = ReplayStore()
   private let encodeQueue = DispatchQueue(label: "com.nabrila.replay.jpeg", qos: .utility)
 
-  var running: Bool { config != nil }
-
   init(paces: PaceStore? = nil) { self.paces = paces }
 
   /// When something held the replay back since it started, for the report.
@@ -68,6 +70,7 @@ final class ReplayRecorder {
     paused = false
     hold.clear()
     settledHadMasks = false
+    lastStamp = nil
     copier.restart()
     let interval = Int(max(options.frameIntervalMs, 100))
     adaptation = ReplayAdaptation(intervalMs: interval, paces: paces, queue: encodeQueue) {
@@ -156,6 +159,7 @@ final class ReplayRecorder {
   }
 
   func resume() {
+    lastStamp = nil
     paused = false
     if let config { motion.start(config.masks) }
   }
@@ -177,6 +181,7 @@ final class ReplayRecorder {
     if mode.intervalMs != currentIntervalMs { schedule(intervalMs: mode.intervalMs) }
     adaptation.refreshIfDue()
     if mode.paused {
+      lastStamp = nil
       copier.rest()
       return motion.rest()
     }
@@ -190,6 +195,16 @@ final class ReplayRecorder {
       skippedFrozen += 1
       return retry(afterMs: delay)
     }
+    // Check before reading masks or allocating a bitmap. Taps, motion and retries still get
+    // their picture. An opaque renderer or an animation always gets the normal cadence.
+    // One of a screen on the move would not be kept.
+    let look = moving ? (stamp: nil, ms: 0) : ScreenStamp.timed()
+    if let stamp = look.stamp, stamp == lastStamp, !pace.unseen, !pace.tapped {
+      pace.unchanged()
+      adaptation.looked(look.ms)
+      return
+    }
+    lastStamp = nil
     busy = true
     pace.began(nowMs: uptimeMs())
     // The one that something asked for is this one.
@@ -200,12 +215,13 @@ final class ReplayRecorder {
     let generation = store.currentGeneration()
     // Only the window copy runs here; the masks, the luma and the JPEG are made on `encodeQueue`.
     snapshot(options, scale: mode.scale, waits: true) { [weak self] taken in
-      self?.took(taken, options: options, generation: generation, moving: moving)
+      self?.took(taken, options: options, generation: generation, moving: moving, look: look)
     }
   }
 
   private func took(
-    _ taken: Result<PendingShot, Error>, options: ReplayConfig, generation: Int, moving: Bool
+    _ taken: Result<PendingShot, Error>, options: ReplayConfig, generation: Int, moving: Bool,
+    look: (stamp: Int?, ms: Double)
   ) {
     busy = false
     guard config != nil, !paused else { return }
@@ -216,12 +232,20 @@ final class ReplayRecorder {
       return retry(afterMs: reason.lookAgainMs)
     }
     guard let pending = try? taken.get() else { return }
-    // What the capture cost the main thread is what the app felt. The governor asks what one usually
-    // costs, so it hears nothing of a way of copying that is only being tried.
-    pace.cost(pending.mainMs)
-    if copier.choice.tells(pending.copy.way) { adaptation?.captured(pending.mainMs) }
     // A transition may have started between the first reading and the copy.
-    if !moving && ScreenCapture.isMoving {
+    let left = !moving && ScreenCapture.isMoving
+    // The snapshot may have waited several frames for the privacy reads. Only reuse the
+    // original stamp if it still describes the screen at the end of the copy.
+    let again = left || look.stamp == nil ? (stamp: nil, ms: 0) : ScreenStamp.timed()
+    let stableStamp = again.stamp == look.stamp ? look.stamp : nil
+    // What the capture cost the main thread is what the app felt, with the looks before and after it.
+    // The governor asks what one usually costs, so it hears nothing of a way of copying that is only
+    // being tried.
+    let costMs = look.ms + pending.mainMs + again.ms
+    pace.cost(costMs)
+    onOwnWork(costMs)
+    if copier.choice.tells(pending.copy.way) { adaptation?.captured(costMs) }
+    if left {
       skippedFrozen += 1
       return retry(afterMs: hold.retry(nowMs: uptimeMs()) ?? hold.stepMs)
     }
@@ -238,12 +262,14 @@ final class ReplayRecorder {
     let capture = PendingCapture(shot: pending, quality: CGFloat(options.imageQuality / 100), generation: generation)
     let store = self.store
     encodeQueue.async { [weak self] in
-      let repeated = store.encode(capture) == false
+      let stored = store.encode(capture)
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
           self?.busy = false
-          self?.pace.stored(repeated: repeated)
-          self?.wishForNews()
+          guard let self, store.currentGeneration() == generation, !self.paused else { return }
+          if stored != nil && !moving { self.lastStamp = stableStamp }
+          self.pace.stored(repeated: stored == false)
+          self.wishForNews()
         }
       }
     }

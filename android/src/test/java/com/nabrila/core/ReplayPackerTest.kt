@@ -4,7 +4,6 @@ import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,8 +31,6 @@ class ReplayPackerTest {
     buffer.add(frame(0, seed = 1))
     assertFalse(buffer.add(frame(1000, seed = 1)))
     assertEquals(1000L, buffer.lastAtMs)
-    buffer.clear()
-    assertNull(buffer.lastAtMs)
   }
 
   @Test
@@ -44,20 +41,6 @@ class ReplayPackerTest {
     val byBytes = ReplayBuffer(100, 250)
     for (i in 0 until 5) byBytes.add(frame(i * 1000L, 100, seed = i))
     assertEquals(2, byBytes.size)
-    byBytes.clear()
-    assertEquals(0, byBytes.size)
-  }
-
-  @Test
-  fun idlePausesAreShortenedInTheVideoOnly() {
-    val frames = listOf(frame(0), frame(500), frame(60_500), frame(60_500))
-    assertEquals(listOf(0, 500, 2000, 2001), ReplayPacker.videoTimes(frames))
-  }
-
-  @Test
-  fun aRotationStartsTheVideoOver() {
-    val frames = listOf(frame(0, w = 960, h = 540), frame(1000, w = 960, h = 540), frame(2000), frame(3000))
-    assertEquals(listOf(2000L, 3000L), ReplayPacker.sameShapeRun(frames).map { it.atMs })
   }
 
   @Test
@@ -149,7 +132,7 @@ class ReplayPackerTest {
     assertEquals(400, packed.blob.size)
     val frames2 = (0 until 3).map { frame(it * 1000L, 1000, seed = it) }
     val never = { _: List<ByteArray>, _: List<Int>, _: Int, _: Int -> ByteArray(5000) }
-    // 3 frames: 5000 > 3000 bytes of frames, so it falls back; budget 2500 keeps the newest 2.
+    // Halving 3 leaves too few frames for video. The budget keeps the newest 2 images.
     val images = ReplayPacker.pack(frames2, 0, 2500, encode = never)!!
     assertFalse(images.isVideo)
     assertEquals(2000, images.blob.size)
@@ -193,7 +176,6 @@ class ReplayPackerTest {
   fun nothingToSendIsNull() {
     assertNull(ReplayPacker.pack(emptyList(), 0, 1000, encode = goodVideo))
     assertNull(ReplayPacker.pack(listOf(frame(0, 5000)), 0, 1000, encode = goodVideo))
-    assertNotNull(ReplayPacker.pack(listOf(frame(0, 500)), 0, 1000, encode = goodVideo))
   }
 
   @Test

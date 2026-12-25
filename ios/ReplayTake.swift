@@ -26,9 +26,8 @@ final class ReplayTaker: @unchecked Sendable {
     self.attachments = attachments
   }
 
-  /// Nil when there is nothing to send. `pause` and `resume` are called when it freezes the
-  /// recorder and when it finds nothing to send. `motion` is how the app moved between the frames and
-  /// `held`, when something held the replay back.
+  /// Nil when there is nothing to send. `motion` describes movement between frames and
+  /// `held` records when something held the replay back.
   func take(
     frames: [ReplayFrame], budgetBytes: Int, originMs: Int, videoQuality: Double, motion: MotionLog? = nil,
     held: PaceLog? = nil

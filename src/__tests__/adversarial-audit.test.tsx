@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { AppState, BackHandler, Text } from 'react-native';
+import { AppState, BackHandler } from 'react-native';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { fakeNative, makeRuntime } from '../__mocks__/fixtures';
 import { afterFirstFrame } from '../defer';
 import { flowStrings } from '../flow-strings';
-import { flowHost } from '../flow/host';
+import { flowHost, type FlowSession } from '../flow/host';
 import { openFlow } from '../flow/open-flow';
 import { ReportFlow } from '../flow/ReportFlow';
 import { Shipment } from '../flow/shipment';
@@ -32,6 +32,50 @@ jest.mock('../NativeNabrila', () => ({
 
 const KEY = { appKey: 'nbr_test', enabled: true, endpoint: 'https://nabrila.test' };
 const s = flowStrings('en');
+
+function fakeXhr() {
+  const listeners = new Map<string, () => void>();
+  class FakeXhr {
+    status = 200;
+    responseType = '';
+    responseText = 'ok';
+    open(_m: string, _u: string) {}
+    setRequestHeader(_k: string, _v: string) {}
+    send(_b?: unknown) {}
+    getAllResponseHeaders() {
+      return 'content-type: text/plain';
+    }
+    addEventListener(type: string, fn: () => void) {
+      listeners.set(type, fn);
+    }
+  }
+  return { listeners, FakeXhr };
+}
+
+function flowSession(runtime: NabrilaRuntime, finish: FlowSession['finish']): FlowSession {
+  return {
+    runtime,
+    png: { ref: 'png-1', bytes: 10, width: 100, height: 200 },
+    replay: null,
+    imageUri: 'file:///shot.png',
+    summary: {
+      taps: 0,
+      screens: 0,
+      logs: 0,
+      requests: 0,
+      bodies: false,
+      replaySeconds: null,
+      contextKeys: [],
+    },
+    snapshot: {
+      events: runtime.buffer,
+      capturedAt: Date.now(),
+      activeRoute: null,
+      context: new Map(),
+    },
+    finish,
+  };
+}
 
 beforeEach(() => {
   jest.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -175,11 +219,11 @@ describe('P0 React Native privacy, lifecycle & deadlock regressions', () => {
     const runtime = makeRuntime(fake.native);
     const padEmail = 'a'.repeat(MAX_LOG_MESSAGE - 8);
     runtime.recordLog('info', `${padEmail}ana@example.com`);
-    const padBearer = 'b'.repeat(MAX_LOG_MESSAGE - 10);
-    runtime.recordLog('info', `${padBearer}Bearer secret12345678`);
+    const padBearer = 'b'.repeat(MAX_LOG_MESSAGE - 14);
+    runtime.recordLog('info', `${padBearer} Bearer secret12345678`);
     const logs = runtime.buffer.toJson();
     expect(String(logs[0]?.message)).not.toContain('ana@');
-    expect(String(logs[1]?.message)).not.toContain('secret');
+    expect(logs[1]?.message).not.toContain('secret');
   });
 
   it('openFlow never deadlocks or leaks attachments when shutdown runs during capture', async () => {
@@ -261,32 +305,7 @@ describe('P0 React Native privacy, lifecycle & deadlock regressions', () => {
     });
     const runtime = makeRuntime(fake.native, { sleep: async () => undefined });
     const finish = jest.fn();
-    await render(
-      <ReportFlow
-        session={{
-          runtime,
-          png: { ref: 'png-1', bytes: 10, width: 100, height: 200 },
-          replay: null,
-          imageUri: 'file:///shot.png',
-          summary: {
-            taps: 0,
-            screens: 0,
-            logs: 0,
-            requests: 0,
-            bodies: false,
-            replaySeconds: null,
-            contextKeys: [],
-          },
-          snapshot: {
-            events: runtime.buffer,
-            capturedAt: Date.now(),
-            activeRoute: null,
-            context: new Map(),
-          },
-          finish,
-        }}
-      />
-    );
+    await render(<ReportFlow session={flowSession(runtime, finish)} />);
     // Advance to DescribeStep where Send button lives.
     await fireEvent.press(screen.getByLabelText(s.next));
     const sendBtn = await screen.findByLabelText(s.send);
@@ -308,11 +327,17 @@ describe('P0 React Native privacy, lifecycle & deadlock regressions', () => {
       await new Promise((r) => setTimeout(r, 20));
     });
     expect(fake.seals).toHaveLength(1);
+    await screen.unmount();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fake.native.releaseAttachment).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
     await act(async () => {
       resolveUpload({ status: 201, headers: [], body: JSON.stringify({ id: 'rep1' }) });
       await new Promise((r) => setTimeout(r, 20));
     });
     expect(fake.native.upload).toHaveBeenCalledTimes(1);
+    expect(fake.native.releaseAttachment).toHaveBeenCalledWith('png-1');
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ kind: 'sent' }));
   });
 
   it('stops native shake sensor when AppState goes to background and resumes on active', () => {
@@ -338,21 +363,7 @@ describe('P0 React Native privacy, lifecycle & deadlock regressions', () => {
 
 describe('P1 hooks, defer, shake, navigation & flow back regressions', () => {
   it('XHR reuse from tracked URL to ignored URL does not record stale URL', () => {
-    const listeners = new Map<string, () => void>();
-    class FakeXhr {
-      status = 200;
-      responseType = '';
-      responseText = 'ok';
-      open(_m: string, _u: string) {}
-      setRequestHeader(_k: string, _v: string) {}
-      send(_b?: unknown) {}
-      getAllResponseHeaders() {
-        return 'content-type: text/plain';
-      }
-      addEventListener(type: string, fn: () => void) {
-        listeners.set(type, fn);
-      }
-    }
+    const { listeners, FakeXhr } = fakeXhr();
     const recorded: string[] = [];
     const unhook = installXhrHook(
       {
@@ -378,21 +389,7 @@ describe('P1 hooks, defer, shake, navigation & flow back regressions', () => {
     // '\ud800' encodes as U+FFFD (3 bytes); '€' is 3 bytes -> total 6 bytes (not 4).
     expect(utf8Length('\ud800€')).toBe(6);
 
-    const listeners = new Map<string, () => void>();
-    class FakeXhr {
-      status = 200;
-      responseType = '';
-      responseText = '';
-      open(_m: string, _u: string) {}
-      setRequestHeader(_k: string, _v: string) {}
-      send(_b?: unknown) {}
-      getAllResponseHeaders() {
-        return 'content-type: text/plain';
-      }
-      addEventListener(type: string, fn: () => void) {
-        listeners.set(type, fn);
-      }
-    }
+    const { listeners, FakeXhr } = fakeXhr();
     let capturedBody: string | null = null;
     const unhook = installXhrHook(
       {
@@ -530,32 +527,7 @@ describe('P1 hooks, defer, shake, navigation & flow back regressions', () => {
     const fake = fakeNative();
     const runtime = makeRuntime(fake.native);
     const finish = jest.fn();
-    await render(
-      <ReportFlow
-        session={{
-          runtime,
-          png: { ref: 'png-1', bytes: 10, width: 100, height: 200 },
-          replay: null,
-          imageUri: 'file:///shot.png',
-          summary: {
-            taps: 0,
-            screens: 0,
-            logs: 0,
-            requests: 0,
-            bodies: false,
-            replaySeconds: null,
-            contextKeys: [],
-          },
-          snapshot: {
-            events: runtime.buffer,
-            capturedAt: Date.now(),
-            activeRoute: null,
-            context: new Map(),
-          },
-          finish,
-        }}
-      />
-    );
+    await render(<ReportFlow session={flowSession(runtime, finish)} />);
     // Make flow dirty by advancing to step 1 and typing a note, then going back to step 0.
     await fireEvent.press(await screen.findByLabelText(s.next));
     await fireEvent.changeText(await screen.findByPlaceholderText(s.notePlaceholder), 'bug note');
@@ -575,15 +547,16 @@ describe('P1 hooks, defer, shake, navigation & flow back regressions', () => {
     expect(finish).not.toHaveBeenCalled();
   });
 
-  it('NabrilaScope mounts cleanly without leaving open timers after unmount', async () => {
+  it('NabrilaScope cancels the pending navigation search on unmount', async () => {
     mockCurrent = fakeNative().native;
     Nabrila.start(KEY);
-    const tree = await render(
-      <NabrilaScope>
-        <Text>app</Text>
-      </NabrilaScope>
-    );
-    expect(screen.getByText('app')).toBeTruthy();
-    tree.unmount();
+    const scheduled = jest.spyOn(global, 'setTimeout');
+    const cleared = jest.spyOn(global, 'clearTimeout');
+    const tree = await render(<NabrilaScope />);
+    // The first retry in watchAppTree is the scope's own timer. The SDK stays on.
+    const search = scheduled.mock.calls.findIndex(([, delay]) => delay === 250);
+    expect(search).toBeGreaterThanOrEqual(0);
+    await tree.unmount();
+    expect(cleared).toHaveBeenCalledWith(scheduled.mock.results[search]?.value);
   });
 });

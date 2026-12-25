@@ -9,8 +9,7 @@
 
 import { ENVELOPE_HEADER_BYTES, MAX_ENVELOPE_BYTES } from '../engine/envelope.ts';
 import type { ReplayMeta } from '../engine/report-schema.ts';
-import { utf8 } from './utf8.ts';
-import type { Attachment, Gzip, RandomBytes, SealRequest } from './ports.ts';
+import type { Attachment, SealRequest } from './ports.ts';
 
 export { ENVELOPE_HEADER_BYTES, MAX_ENVELOPE_BYTES };
 
@@ -20,24 +19,15 @@ export const FLAG_GZIP_JSON = 1;
 /** Room kept for the gzip'd manifest, the header and the GCM tag when a replay is fitted. */
 export const REPLAY_RESERVE_BYTES = 96 * 1024;
 
-/** The whole format as data, so a native implementation can be checked against it. */
+/** The header and AES-GCM parameters used by the sealer. */
 export const ENVELOPE_SPEC = {
   magic: [0x4e, 0x42, 0x52, 0x31],
   version: 1,
-  flags: { gzipJson: FLAG_GZIP_JSON },
-  headerBytes: ENVELOPE_HEADER_BYTES,
   /** Bytes 0..5 (magic, version, flags) are the GCM additional authenticated data. */
   aadBytes: 6,
   ivBytes: 12,
   keyBytes: 32,
   tagBytes: 16,
-  cipher: 'AES-256-GCM',
-  maxEnvelopeBytes: MAX_ENVELOPE_BYTES,
-  replayReserveBytes: REPLAY_RESERVE_BYTES,
-  /** `[uint32_be json_length][json segment][png][replay…]`; the PNG and the replay are optional. */
-  payload: { lengthPrefixBytes: 4, lengthPrefixEndian: 'big', order: ['json', 'png', 'replay'] },
-  /** Only the JSON is gzipped; the PNG and the video are already compressed. */
-  gzipScope: 'json',
 } as const;
 
 /** The envelope would be larger than {@link MAX_ENVELOPE_BYTES}. */
@@ -161,7 +151,6 @@ export async function sealPayload(args: {
   const envelope = new Uint8Array(ENVELOPE_HEADER_BYTES + sealed.length);
   envelope.set(header, 0);
   envelope.set(sealed, ENVELOPE_HEADER_BYTES);
-  if (envelope.length > MAX_ENVELOPE_BYTES) throw new EnvelopeTooLargeError(envelope.length);
   return envelope;
 }
 
@@ -179,36 +168,6 @@ export function withAttachments(
   replay: { meta: ReplayMeta } | null
 ): Record<string, unknown> {
   return replay ? { ...manifest, screenshotBytes: png?.bytes ?? 0, replay: replay.meta } : manifest;
-}
-
-export type SealedBytes = { envelope: Uint8Array; key: Uint8Array };
-
-/**
- * Gzips only the JSON, builds the payload and encrypts it with a fresh 32-byte key and a fresh
- * 12-byte IV. The replay, already fitted by the caller, follows the screenshot.
- */
-export async function sealReportBytes(args: {
-  manifest: Record<string, unknown>;
-  png: Uint8Array | null;
-  replay?: { meta: ReplayMeta; blobs: readonly Uint8Array[] } | null;
-  gzip: Gzip;
-  sealer: Sealer;
-  random: RandomBytes;
-}): Promise<SealedBytes> {
-  const replay = args.replay ?? null;
-  const manifest = withAttachments(args.manifest, { bytes: args.png?.length ?? 0 }, replay);
-  const json = await args.gzip(utf8(JSON.stringify(manifest)));
-  const plain = buildPayload(json, args.png, replay?.blobs ?? []);
-  const key = args.random(ENVELOPE_SPEC.keyBytes);
-  const iv = args.random(ENVELOPE_SPEC.ivBytes);
-  const envelope = await sealPayload({
-    plain,
-    key,
-    iv,
-    flags: FLAG_GZIP_JSON,
-    sealer: args.sealer,
-  });
-  return { envelope, key };
 }
 
 /** What the native side is asked to seal: the manifest with the attachments' sizes already in it. */

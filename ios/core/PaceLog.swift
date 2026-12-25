@@ -20,8 +20,6 @@ struct PaceLog {
     if changes.count > Self.mostChanges { changes.removeFirst() }
   }
 
-  mutating func clear() { changes.removeAll() }
-
   /// Every stretch in which something held it back between `fromMs` and `untilMs`, oldest first, with
   /// its `tMs` counted from `originMs`; `nil` without any. A stretch says the least it recorded with.
   func json(originMs: Int, fromMs: Int, untilMs: Int) -> String? {

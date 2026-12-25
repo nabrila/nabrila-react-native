@@ -51,11 +51,7 @@ internal object DeviceReader {
     val metrics = resources.displayMetrics
     val density = metrics.density.toDouble().takeIf { it > 0 } ?: 1.0
     val config = resources.configuration
-    val locale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-      config.locales.takeIf { !it.isEmpty }?.get(0)
-    } else {
-      @Suppress("DEPRECATION") config.locale
-    } ?: Locale.getDefault()
+    val locale = config.locales.takeIf { !it.isEmpty }?.get(0) ?: Locale.getDefault()
     return DeviceSnapshot(
       osVersion = SystemVersion.read(),
       logicalWidth = metrics.widthPixels / density,

@@ -4,6 +4,7 @@
  */
 
 import { clip } from './clip.ts';
+import { utf8 } from './utf8.ts';
 import { originOf, parseUrl } from './url.ts';
 
 /** Placeholder that replaces anything sensitive. */
@@ -339,6 +340,10 @@ function redactPairs(text: string, truncated: boolean): string {
       }
     } else if (isOpener(text.charCodeAt(valStart))) {
       valEnd = scanNestedEnd(text, valStart, depth);
+    } else if (/authorization$/i.test(text.slice(nameStart, nameEnd))) {
+      // Digest and custom schemes can contain spaces, quotes and commas.
+      valEnd = valStart;
+      while (valEnd < n && text[valEnd] !== '\r' && text[valEnd] !== '\n') valEnd++;
     } else {
       valEnd = scanBareEnd(text, valStart);
       // One cookie after another: `Cookie: theme=dark; sid=abc`.
@@ -430,20 +435,11 @@ function scanBrokenJsonValueEnd(text: string, start: number): number {
   }
   if (first === 0x7b /* { */ || first === 0x5b /* [ */) {
     let depth = 0;
-    let inString = false;
-    let escaped = false;
     for (let q = start; q < n; q++) {
       const c = text.charCodeAt(q);
-      if (inString) {
-        if (escaped) {
-          escaped = false;
-        } else if (c === 0x5c /* \ */) {
-          escaped = true;
-        } else if (c === 0x22 /* " */) {
-          inString = false;
-        }
-      } else if (c === 0x22 /* " */) {
-        inString = true;
+      if (c === 0x22 /* " */) {
+        q = scanJsonStringEnd(text, q);
+        if (q < 0) return n;
       } else if (c === 0x7b /* { */ || c === 0x5b /* [ */) {
         depth++;
       } else if (c === 0x7d /* } */ || c === 0x5d /* ] */) {
@@ -556,7 +552,12 @@ function redactedHead(text: string, shape: BodyShape, clipped: boolean): string 
     const out = redactShape(text.slice(0, end), shape, true);
     if (out.length >= MAX_BODY_PREVIEW + CUT_SLACK) return out;
   }
-  return redactShape(text, shape, clipped);
+  // React Native reads up to 64 KiB (bytes or UTF-16 units) and can drop the split character.
+  const possiblyCut =
+    clipped || text.length >= 65535 || (text.length >= 21844 && utf8(text).length >= 65532);
+  if (!possiblyCut) return redactShape(text, shape, false);
+  const end = safeCut(text, text.length, shape === 'form');
+  return redactShape(text.slice(0, end) + REDACTED, shape, true);
 }
 
 /**

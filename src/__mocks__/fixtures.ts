@@ -37,6 +37,11 @@ export function fakeNative(overrides: Partial<Record<keyof Spec, unknown>> = {})
     takeReplay: jest.fn(async () => ({ ref: '', bytes: 0, metaJson: '{}' })),
     setNativeViewMark: jest.fn(),
     replayAnswered: jest.fn(),
+    startPerformance: jest.fn(),
+    stopPerformance: jest.fn(),
+    pausePerformance: jest.fn(),
+    resumePerformance: jest.fn(),
+    readPerformance: jest.fn(async () => ''),
     releaseAttachment: jest.fn(async () => undefined),
     sealToOutbox: jest.fn(async (request: Parameters<Spec['sealToOutbox']>[0]) => {
       seals.push(request);
@@ -90,5 +95,21 @@ export function makeRuntime(
     sleep: async () => undefined,
     log: () => undefined,
     ...extra,
+  });
+}
+
+export function recordAnswer(runtime: NabrilaRuntime) {
+  runtime.recordHttp({
+    session: runtime.session,
+    method: 'POST',
+    url: 'https://api.test/pay',
+    statusCode: 402,
+    durationMs: 900,
+    reqBytes: null,
+    resBytes: null,
+    reqHeaders: {},
+    resHeaders: {},
+    reqBody: null,
+    resBody: null,
   });
 }

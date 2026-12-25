@@ -6,6 +6,7 @@ import {
   buildPayload,
   type Sealer,
 } from './envelope.ts';
+import { envelopeFile } from './pending-report.ts';
 import { utf8 } from './utf8.ts';
 import type { Gzip, OutboxBytes, RandomBytes, SealPort } from './ports.ts';
 
@@ -22,6 +23,7 @@ export function createBytesSealPort(args: {
 }): SealPort {
   return {
     async sealToOutbox(request) {
+      // Only the JSON is gzipped. The PNG and video are already compressed.
       const json = await args.gzip(utf8(request.manifestJson));
       const png = request.png ? await args.read(request.png.ref) : null;
       const blobs = request.replay ? [await args.read(request.replay.ref)] : [];
@@ -34,7 +36,7 @@ export function createBytesSealPort(args: {
         flags: FLAG_GZIP_JSON,
         sealer: args.sealer,
       });
-      await args.files.writeBytes(`${request.name}.nbr`, envelope);
+      await args.files.writeBytes(envelopeFile(request.name), envelope);
       return { key: toBase64url(key), envelopeBytes: envelope.length };
     },
   };

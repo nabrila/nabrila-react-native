@@ -17,15 +17,10 @@ internal fun sealToOutbox(
   manifestJson: String,
   pngRef: String,
   replayRef: String,
-  random: ((Int) -> ByteArray)? = null,
 ): SealOutcome {
   val png = pngRef.takeIf { it.isNotEmpty() }?.let(attachments::read)
   val replay = replayRef.takeIf { it.isNotEmpty() }?.let(attachments::read)
-  val sealed = if (random == null) {
-    ReportSealer.seal(manifestJson, png, replay)
-  } else {
-    ReportSealer.seal(manifestJson, png, replay, random)
-  }
+  val sealed = ReportSealer.seal(manifestJson, png, replay)
   outbox.write("$name.nbr", sealed.envelope)
   return SealOutcome(Base64Url.encode(sealed.key), sealed.envelope.size)
 }

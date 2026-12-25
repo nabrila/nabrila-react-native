@@ -63,11 +63,11 @@ export function useCanvasGestures(options: Options) {
 
   const beginMove = (touches: Point[]) => {
     g.current.mode = 'move';
-    g.current.pinch = {
+    return (g.current.pinch = {
       base: live.current.view,
       focal: focalOf(touches),
       distance: spreadOf(touches),
-    };
+    });
   };
 
   /** A second finger turns the line the first one began into the start of a pinch: it goes away. */
@@ -85,12 +85,12 @@ export function useCanvasGestures(options: Options) {
     if (touches.length > 1 && g.current.mode !== 'idle') {
       // A second finger came down on a gesture that already began.
       dropMark();
-      return beginMove(touches);
+      return void beginMove(touches);
     }
     g.current.list = live.current.annotations;
     g.current.made = false;
     g.current.moved = false;
-    if (touches.length > 1 || (tool === 'point' && now.scale > 1)) return beginMove(touches);
+    if (touches.length > 1) return void beginMove(touches);
     if (tool === 'point') {
       g.current.mode = 'tap';
       g.current.tapAt = first;
@@ -123,7 +123,12 @@ export function useCanvasGestures(options: Options) {
       setView(pinchTo(pinch, touches, box));
     } else if (mode === 'tap') {
       const { tapAt } = g.current;
-      if (Math.hypot(first.x - tapAt.x, first.y - tapAt.y) > TAP_SLOP) g.current.moved = true;
+      if (Math.hypot(first.x - tapAt.x, first.y - tapAt.y) > TAP_SLOP) {
+        g.current.moved = true;
+        if (now.scale > 1) {
+          setView(pinchTo(beginMove([tapAt]), touches, box));
+        }
+      }
     } else if (mode === 'draw') {
       if (!isWorthAdding(g.current.lastScreen, first)) return;
       g.current.lastScreen = first;

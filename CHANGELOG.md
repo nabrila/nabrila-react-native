@@ -1,3 +1,47 @@
+## 0.5.0
+
+- **Privacy fix.** A log with an `Authorization` header hides the credentials of any
+  scheme. Before, `Authorization: Token …` or `ApiKey …` left the token in sight.
+- **Privacy fix.** On Android, a dialog covers the whole reach of a masked control in
+  it, also a ripple without edges (`borderless`), and a dialog that cannot be drawn is
+  covered whole. On iOS, translucent bars and blur effects near a mask are covered
+  too, so they do not take the color of what is hidden under them.
+- **Privacy fix.** The replay stays stopped while the report form is open, also when
+  there was nothing recorded yet, and a body preview leaves out a credential that is
+  cut in half where the preview ends.
+- Every report now says how the app ran on the tester's phone: when it froze and
+  for how long, how long it took to answer a tap, to open each screen and to have it
+  complete, how smoothly lists moved, and the CPU and memory it used. Times and
+  amounts, never content. Turn it off with `performance: false`.
+- **My reports**, in the report screen, lists what this phone sent in the last 31
+  days, each with Copy and Share. Closing the last screen without having copied or
+  shared the link now asks first.
+- A report says when a screen was closed with the phone's own back button or
+  gesture. It leaves no touch behind, so before it looked as if the app had
+  gone back by itself.
+- With `captureBodies: true`, the answers of `fetch` keep a preview of their body.
+  Until now only the body that was sent was kept, because React Native gives
+  `fetch` its answer as a blob. It is redacted like the rest.
+- Android 10 and later include the activity's Modal and Alert dialogs in
+  screenshots and replay, with the same text, image and custom masks.
+- A report that Nabrila holds, because many arrived at once, now says so and that its
+  link opens when your team releases it.
+- iOS replay checks the layer tree before copying a still screen and uses
+  up to three rows to distinguish scrolling from content inserted above a list.
+  The time that check takes counts towards the pace of the replay, so an app
+  with a very large screen is looked at less often.
+- Android replay tries once more when a copy of the screen fails, also after a tap,
+  and goes on at its normal pace if it cannot follow the motion.
+- Fixed: a replay that made the report too large stopped the whole report. It goes
+  out without the replay now, with its screenshot.
+- Fixed: closing the form in the middle of a send could lose the report or hold it
+  until the app opened again.
+- Fixed: a link counted as copied or shared when the copy failed or, on Android, when
+  the person closed the share sheet.
+- Fixed: the banner of a report sent later showed in the screenshot of the next one.
+- Fixed: after zooming a screenshot, a tap to point at something moved it instead.
+- Fixed: the last screen of the report failed to animate on React Native 0.82 to 0.86.
+
 ## 0.4.0
 
 - **Privacy fix.** What `NabrilaMask` or a text field hides could be seen in a

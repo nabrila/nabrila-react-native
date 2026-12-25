@@ -5,7 +5,6 @@ import { tokens } from './generated/tokens.ts';
 /** `nativeID` of the button, so the tap recorder leaves the SDK's own button out. */
 export const FLOATING_BUTTON_ID = 'nabrila-floating-button';
 
-/** Placeholder until the real flow lands: one round button that sends a report of this screen. */
 export function FloatingButton({ onOpen }: { onOpen: () => void }) {
   return (
     <Pressable

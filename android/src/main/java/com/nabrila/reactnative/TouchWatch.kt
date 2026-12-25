@@ -122,7 +122,7 @@ internal class WindowWatch(private val onTouch: (Window, MotionEvent) -> Unit, p
     override fun onWindowFocusChanged(hasFocus: Boolean) {
       own.onWindowFocusChanged(hasFocus)
       try {
-        if (hasFocus) onFocus?.invoke()
+        onFocus?.invoke()
       } catch (_: Throwable) {
       }
     }

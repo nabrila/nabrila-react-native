@@ -11,6 +11,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import type { SentReport } from '../core/index.ts';
 import { MAX_NOTE_LENGTH } from '../core/manifest.ts';
 import type { ReportKind } from '../engine/report-schema.ts';
 import type { FlowStrings as Strings } from './strings-type.ts';
@@ -18,6 +19,7 @@ import type { Annotation } from './annotations.ts';
 import { KindPicker, PointedChip } from './Chips.tsx';
 import { PrimaryButton, RoundButton, StepDots } from './controls.tsx';
 import type { PointedElement } from './locate.ts';
+import { MyReports } from './MyReports.tsx';
 import { SentCard } from './SentCard.tsx';
 import { StrokeLayer } from './StrokeLayer.tsx';
 import type { ReportSummary } from './summary.ts';
@@ -31,6 +33,9 @@ type Props = {
   aspect: number;
   annotations: Annotation[];
   summary: ReportSummary;
+  /** The reports this phone sent before. */
+  sent: () => Promise<SentReport[]>;
+  copySecret: ((text: string) => Promise<boolean>) | undefined;
   note: string;
   kind: ReportKind | null;
   pointed: PointedElement | null;
@@ -100,6 +105,7 @@ export function DescribeStep(props: Props) {
           <Text style={styles.counter}>{`${props.note.length} / ${MAX_NOTE_LENGTH}`}</Text>
         ) : null}
         <SentCard s={s} summary={props.summary} />
+        <MyReports s={s} load={props.sent} copySecret={props.copySecret} />
       </ScrollView>
       <View style={styles.footer}>
         <PrimaryButton label={s.send} onPress={props.onSend} style={styles.send} />

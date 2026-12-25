@@ -7,11 +7,8 @@
       "env": ["ANDROID_HOME"],
       "inputs": [
         "package.json",
-        "react-native.config.js",
-        "nitro.json",
         "android",
         "!android/build",
-        "cpp",
         "src/**",
         "example/package.json",
         "example/android",
@@ -26,9 +23,7 @@
       "inputs": [
         "package.json",
         "*.podspec",
-        "nitro.json",
         "ios",
-        "cpp",
         "src/**",
         "example/package.json",
         "example/ios",

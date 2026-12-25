@@ -16,10 +16,9 @@ public final class NabrilaNative: NSObject {
   private let store = TextStore.inAppSupport()
   private let attachments = Attachments.inTemporary()
   private var recorder: ReplayRecorder?
+  private var performance: PerformanceMeter?
   private var replayVideoQuality = 0.5
   private lazy var taker = ReplayTaker(attachments: attachments)
-  private var backgroundTasks: [Int: UIBackgroundTaskIdentifier] = [:]
-  private let backgroundLock = NSLock()
 
   private override init() {
     super.init()
@@ -140,6 +139,7 @@ public final class NabrilaNative: NSObject {
         self.replayVideoQuality = config.videoQuality
         let recorder = self.recorder ?? ReplayRecorder(paces: self.store.map(PaceStore.init))
         self.recorder = recorder
+        recorder.onOwnWork = { [weak self] in self?.performance?.ownWork($0) }
         recorder.start(config)
       }
     }
@@ -168,6 +168,33 @@ public final class NabrilaNative: NSObject {
 
   @objc public func replayAnswered() {
     DispatchQueue.main.async { MainActor.assumeIsolated { self.recorder?.answered() } }
+  }
+
+  /// Measures how the app uses its main thread, until `stopPerformance`, which forgets it.
+  @objc public func startPerformance() {
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated {
+        let meter = self.performance ?? PerformanceMeter()
+        self.performance = meter
+        meter.start()
+      }
+    }
+  }
+
+  @objc public func stopPerformance() {
+    DispatchQueue.main.async { MainActor.assumeIsolated { self.performance?.stop() } }
+  }
+
+  @objc public func pausePerformance() {
+    DispatchQueue.main.async { MainActor.assumeIsolated { self.performance?.pause() } }
+  }
+
+  @objc public func resumePerformance() {
+    DispatchQueue.main.async { MainActor.assumeIsolated { self.performance?.resume() } }
+  }
+
+  @objc public func readPerformance(_ done: @escaping NabrilaDone) {
+    onMain(done, "io") { self.performance?.read() ?? "" }
   }
 
   @objc public func releaseAttachment(_ ref: String, done: @escaping NabrilaDone) {

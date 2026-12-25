@@ -36,19 +36,28 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
     phone = { PhoneClass.read(reactContext) },
     paces = PaceStore(store),
   )
+  private val performance = PerformanceMeter(
+    { reactApplicationContext.currentActivity },
+    signals = DeviceSignals(reactContext)::readVitals,
+    phone = { PhoneClass.read(reactContext) },
+  ).also { recorder.onOwnWork = it::ownWork }
   @Volatile private var replayVideoQuality = 0.5
   private val videoEncoder = VideoEncoder(reactContext.cacheDir)
   private val taker = ReplayTaker(recorder, attachments, videoEncoder) { replayVideoQuality }
   /** The activity in front can be another one each time: it is the one to look at. Main thread. */
   private val front = object : LifecycleEventListener {
     override fun onHostResume() {
+      performance.attach()
       // Without a mark the SDK is off, and then nothing is looked at.
       if (capture.nativeMark == null) return
       capture.watch(reactApplicationContext.currentActivity)
       recorder.attach()
     }
 
-    override fun onHostPause() = recorder.detach()
+    override fun onHostPause() {
+      performance.detach()
+      recorder.detach()
+    }
 
     override fun onHostDestroy() = Unit
   }
@@ -71,7 +80,10 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
   override fun invalidate() {
     stopShake()
     reactApplicationContext.removeLifecycleEventListener(front)
-    UiThreadUtil.runOnUiThread { recorder.stop() }
+    UiThreadUtil.runOnUiThread {
+      recorder.stop()
+      performance.stop()
+    }
     taker.shutdown()
     pool.shutdown()
     capture.close()
@@ -194,6 +206,24 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
     UiThreadUtil.runOnUiThread { recorder.answered() }
   }
 
+  override fun startPerformance() {
+    UiThreadUtil.runOnUiThread { performance.start() }
+  }
+
+  override fun stopPerformance() {
+    UiThreadUtil.runOnUiThread { performance.stop() }
+  }
+
+  override fun pausePerformance() {
+    UiThreadUtil.runOnUiThread { performance.pause() }
+  }
+
+  override fun resumePerformance() {
+    UiThreadUtil.runOnUiThread { performance.resume() }
+  }
+
+  override fun readPerformance(promise: Promise) = work(promise, NativeFailure.IO) { performance.read() }
+
   override fun sealToOutbox(request: ReadableMap, promise: Promise) {
     val name = request.getString("name").orEmpty()
     val manifest = request.getString("manifestJson").orEmpty()
@@ -288,7 +318,6 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
       maxMemoryBytes = number("maxMemoryBytes", 6_000_000.0).toInt().coerceAtLeast(200_000),
       maxSide = number("maxSide", 1440.0).toInt().coerceAtLeast(240),
       imageQuality = number("imageQuality", 45.0).toInt().coerceIn(10, 100),
-      videoQuality = replayVideoQuality,
       maskAllText = options.hasKey("maskAllText") && options.getBoolean("maskAllText"),
       maskAllImages = options.hasKey("maskAllImages") && options.getBoolean("maskAllImages"),
     )
