@@ -1,5 +1,5 @@
 import type { EventsSnapshot } from '../report.ts';
-import type { Screenshot, ReplayTake } from '../core/index.ts';
+import type { FrozenReplay, Screenshot } from '../core/index.ts';
 import type { NabrilaRuntime } from '../runtime.ts';
 import type { OpenResult } from '../types.ts';
 import type { ReportSummary } from './summary.ts';
@@ -9,7 +9,7 @@ export type FlowSession = {
   runtime: NabrilaRuntime;
   /** What was taken before the screens opened. */
   png: Screenshot | null;
-  replay: ReplayTake | null;
+  replay: FrozenReplay | null;
   /** Where the screenshot can be shown, or `null` when the native side cannot say. */
   imageUri: string | null;
   summary: ReportSummary;

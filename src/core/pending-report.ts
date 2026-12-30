@@ -54,6 +54,13 @@ export class PendingReport {
   shown = false;
   /** The team's plan refused it: it waits for the plan instead of backing off. */
   waitsForPlan = false;
+  /**
+   * It waits only because the network failed: nobody asked for this wait, so it may be cut short
+   * (`NetworkWake`). False for an entry saved by an older SDK, whose reason is not known.
+   */
+  waitsForNetwork = false;
+  /** Until when the server last asked to wait (`Retry-After`): never tried early before then. */
+  askedUntil: number | null = null;
 
   constructor(
     private readonly outbox: ReportOutbox,
@@ -96,18 +103,42 @@ export class PendingReport {
   }
 
   /**
+   * Whether this report, not due yet, may be tried at `now`: only the network delays it, and any
+   * wait the server asked for has passed.
+   */
+  mayGoEarly(now: number): boolean {
+    return this.waitsForNetwork && (this.askedUntil === null || now >= this.askedUntil);
+  }
+
+  /**
    * Records a failed attempt and waits longer before the next one: 30 s, 1, 2, 4, 8 minutes and so
    * on, up to an hour, with some jitter so many phones that lost the same network do not all come
    * back at once. The server's `Retry-After` (`retryAfter`, in milliseconds), when longer, wins.
    *
    * With `waitsForPlan` the plan refused it: it waits what the server asked (the reset of the
    * month), a day at most, plus a spread, and lives up to {@link MAX_PLAN_AGE_MS} from then on.
+   *
+   * `network` says that nothing answered. An `early` attempt, made before its time, does not count:
+   * the report keeps the wait it had, unless the server asked for a longer one.
    */
   async failed(
-    options: { retryAfter?: number | null; waitsForPlan?: boolean } = {}
+    options: {
+      retryAfter?: number | null;
+      waitsForPlan?: boolean;
+      network?: boolean;
+      early?: boolean;
+    } = {}
   ): Promise<void> {
+    if (options.retryAfter != null && !options.waitsForPlan)
+      this.askedUntil = this.outbox.clock() + options.retryAfter;
+    if (options.early && !options.waitsForPlan) {
+      if (options.retryAfter == null) return;
+      this.nextAt = Math.max(this.nextAt, this.askedUntil ?? 0);
+      return this.save();
+    }
     this.attempts++;
     this.waitsForPlan = options.waitsForPlan === true;
+    this.waitsForNetwork = options.network === true;
     if (this.waitsForPlan) {
       const rawWait = options.retryAfter ?? MAX_PLAN_WAIT_MS;
       const wait = Math.min(Math.max(0, rawWait), MAX_PLAN_WAIT_MS);
@@ -127,6 +158,7 @@ export class PendingReport {
    */
   async waitLike(held: PendingReport): Promise<void> {
     this.waitsForPlan = true;
+    this.waitsForNetwork = false;
     if (held.nextAt > this.nextAt) this.nextAt = held.nextAt;
     await this.save();
   }
@@ -153,6 +185,8 @@ export class PendingReport {
     keyToken: string | null;
   }): Promise<void> {
     this.sentId = args.id;
+    this.waitsForNetwork = false;
+    this.askedUntil = null;
     this.expiresAt = args.expiresAt;
     this.keyPending = args.keyPending;
     this.keyStoredOnServer = args.keyStoredOnServer === true;
@@ -187,6 +221,8 @@ export class PendingReport {
         this.attempts = latest.attempts;
         this.nextAt = latest.nextAt;
         this.waitsForPlan = latest.waitsForPlan;
+        this.waitsForNetwork = latest.waitsForNetwork;
+        this.askedUntil = latest.askedUntil;
       }
       if (changes.shown !== undefined) this.shown = changes.shown;
       if (changes.keyPending !== undefined) this.keyPending = changes.keyPending;
@@ -230,6 +266,8 @@ export class PendingReport {
         keyToken: this.keyToken,
         shown: this.shown,
         ...(this.waitsForPlan ? { waitsForPlan: true } : {}),
+        ...(this.waitsForNetwork ? { waitsForNetwork: true } : {}),
+        ...(this.askedUntil !== null && { askedUntil: new Date(this.askedUntil).toISOString() }),
       })
     );
   }
@@ -277,6 +315,13 @@ export class PendingReport {
       report.keyToken = typeof json.keyToken === 'string' ? json.keyToken : null;
       report.shown = json.shown === true;
       report.waitsForPlan = json.waitsForPlan === true;
+      report.waitsForNetwork = json.waitsForNetwork === true;
+      if (json.askedUntil != null) {
+        const asked = Date.parse(String(json.askedUntil));
+        // Unreadable: the reason of the wait is not known, so it is not cut short.
+        if (Number.isNaN(asked)) report.waitsForNetwork = false;
+        else report.askedUntil = asked;
+      }
       return report;
     } catch {
       return null;

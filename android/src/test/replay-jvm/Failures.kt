@@ -78,12 +78,12 @@ fun main() {
     { copyFailure(rejected = true) },
     { copyFailure(rejected = false, persistent = true) },
     ::tapFailure,
-  )
+  ) + takeTests
   for (test in tests) {
     Handler.queue.clear()
     SystemClock.now = 0
     runCatching(test).onFailure { failures++; it.printStackTrace() }
   }
   check(failures == 0)
-  println("${tests.size} replay failure tests passed")
+  println("${tests.size} replay tests passed")
 }

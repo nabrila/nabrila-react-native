@@ -12,6 +12,7 @@ import {
 import type { Screenshot, UploadFailure, UploadResult } from '../core/index.ts';
 import type { ReportKind } from '../engine/report-schema.ts';
 import { flowStrings } from '../flow-strings.ts';
+import { replaySpan } from '../native-ports.ts';
 import { MAX_IMAGE_SIDE } from '../report.ts';
 import type { OpenResult } from '../types.ts';
 import type { Annotation, AnnotationTool, Point } from './annotations.ts';
@@ -26,6 +27,7 @@ import { DoneView } from './DoneView.tsx';
 import { FailedView, SendingView } from './ResultViews.tsx';
 import { Shipment } from './shipment.ts';
 import { colors } from './style.ts';
+import { replaySeconds } from './summary.ts';
 import { useEffectOnce } from './use-effect-once.ts';
 
 type Phase = 'editing' | 'sending' | 'done' | 'failed';
@@ -57,6 +59,17 @@ export function ReportFlow({ session }: { session: FlowSession }) {
   const [shipment] = useState(
     () => new Shipment(runtime, session.png, session.replay, session.snapshot)
   );
+
+  const [summary, setSummary] = useState(session.summary);
+  // Until the video is made, the summary tells what was frozen. The video may cover less, or not be.
+  useEffectOnce(() => {
+    void session.replay?.taken.then((taken) => {
+      const seconds = replaySeconds(taken && replaySpan(taken.meta));
+      setSummary((now) =>
+        now.replaySeconds === seconds ? now : { ...now, replaySeconds: seconds }
+      );
+    });
+  });
 
   const dirty = annotations.length > 0 || pointed !== null || kind !== null || note.trim() !== '';
 
@@ -214,7 +227,7 @@ export function ReportFlow({ session }: { session: FlowSession }) {
             imageUri={session.imageUri}
             aspect={aspect}
             annotations={annotations}
-            summary={session.summary}
+            summary={summary}
             sent={() => runtime.sent.list()}
             copySecret={runtime.deps.flow?.copySecret}
             note={note}

@@ -147,15 +147,26 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
 
   // An empty ref means there is nothing to send.
   override fun takeReplay(budgetBytes: Double, originMs: Double, promise: Promise) =
+    work(promise, NativeFailure.IO) { answer(taker.take(budgetBytes.toInt(), originMs.toLong())) }
+
+  override fun freezeReplay(originMs: Double, promise: Promise) =
     work(promise, NativeFailure.IO) {
-      val taken = taker.take(budgetBytes.toInt(), originMs.toLong())
+      val frozen = taker.freeze(originMs.toLong())
       Arguments.createMap().apply {
-        putString("ref", taken?.ref.orEmpty())
-        putDouble("bytes", (taken?.bytes ?: 0L).toDouble())
-        putString("metaJson", taken?.metaJson.orEmpty())
-        putDouble("originMs", (taken?.originMs ?: 0L).toDouble())
+        putString("ref", frozen?.ref.orEmpty())
+        putDouble("spanMs", (frozen?.spanMs ?: 0L).toDouble())
       }
     }
+
+  override fun packReplay(ref: String, budgetBytes: Double, promise: Promise) =
+    work(promise, NativeFailure.IO) { answer(taker.pack(ref, budgetBytes.toInt())) }
+
+  private fun answer(taken: TakenReplay?) = Arguments.createMap().apply {
+    putString("ref", taken?.ref.orEmpty())
+    putDouble("bytes", (taken?.bytes ?: 0L).toDouble())
+    putString("metaJson", taken?.metaJson.orEmpty())
+    putDouble("originMs", (taken?.originMs ?: 0L).toDouble())
+  }
 
   // Sent when the SDK starts: from then on, what has to be hidden is followed. Without a text it is off,
   // and nothing is looked at. The mark is read on the main thread, when a picture is taken.
@@ -168,11 +179,7 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
 
   override fun releaseAttachment(ref: String, promise: Promise) =
     work(promise, NativeFailure.IO) {
-      try {
-        attachments.release(ref)
-      } finally {
-        taker.released(ref)
-      }
+      if (ref.startsWith(ReplayTaker.REF_PREFIX)) taker.release(ref) else attachments.release(ref)
     }
 
   override fun attachmentUri(ref: String, promise: Promise) = work(promise, NativeFailure.IO) {

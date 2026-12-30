@@ -26,6 +26,13 @@ export type NativeReplayTake = {
   originMs?: number;
 };
 
+/** `ref` is empty when there is nothing to send. */
+export type NativeFrozenReplay = {
+  ref: string;
+  /** From the first picture to the last. */
+  spanMs: number;
+};
+
 /** How the replay records; the defaults are those of `NabrilaReplay` in the Flutter SDK. */
 export type NativeReplayOptions = {
   frameIntervalMs: number;
@@ -110,6 +117,17 @@ export interface Spec extends TurboModule {
    * Recording stays paused until the replay is released.
    */
   takeReplay(budgetBytes: number, originMs: number): Promise<NativeReplayTake>;
+  /**
+   * The first half of `takeReplay`, which does not wait for the video: stops recording and freezes
+   * the last moments, so the screens of the report can open. Recording stays paused until `ref` is
+   * released, whatever becomes of the packing. An older native build lacks it and `packReplay`.
+   */
+  freezeReplay(originMs: number): Promise<NativeFrozenReplay>;
+  /**
+   * The other half: packs what `ref` froze to at most `budgetBytes`. The answer has the same `ref`,
+   * or an empty one when there is nothing to send or it was released meanwhile.
+   */
+  packReplay(ref: string, budgetBytes: number): Promise<NativeReplayTake>;
   /** Starts keeping the last moments in memory. Safe to repeat. */
   startReplay(options: NativeReplayOptions): void;
   /** Stops recording and forgets the frames. Safe to repeat. */

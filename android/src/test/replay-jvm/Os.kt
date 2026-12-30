@@ -1,5 +1,7 @@
 package android.os
 
+object Build { object VERSION { @JvmField val SDK_INT = 36 } }
+
 object Looper { @JvmStatic fun getMainLooper() = this }
 object SystemClock {
   var now = 0L

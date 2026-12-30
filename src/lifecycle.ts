@@ -332,7 +332,7 @@ function hook(runtime: NabrilaRuntime, watchNetwork: boolean): () => void {
       if (state !== 'active') return;
       startShake();
       ensureHooks();
-      void guardAsync(() => runtime.delivery.drain(), undefined);
+      void guardAsync(() => runtime.delivery.wake(), undefined);
     })
   );
   teardown.push(() => subscription.remove());

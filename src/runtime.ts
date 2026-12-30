@@ -211,7 +211,7 @@ export class NabrilaRuntime {
    */
   start(): void {
     this.deps.performance?.start();
-    this.delivery.start();
+    this.delivery.start({ wake: true });
     void this.restoreSavedEvents();
     if (this.replayOn && this.deps.replayControl) {
       this.replayStarted = true;

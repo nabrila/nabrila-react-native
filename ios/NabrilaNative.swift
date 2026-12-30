@@ -18,9 +18,10 @@ public final class NabrilaNative: NSObject {
   private var recorder: ReplayRecorder?
   private var performance: PerformanceMeter?
   private var replayVideoQuality = 0.5
-  private lazy var taker = ReplayTaker(attachments: attachments)
+  private let taker: ReplayTaker
 
   private override init() {
+    taker = ReplayTaker(attachments: attachments)
     super.init()
     queue.async { [outbox, attachments] in
       // Leftovers of a process killed mid-write/mid-encode, and captures nobody can ask for any more.
@@ -64,59 +65,85 @@ public final class NabrilaNative: NSObject {
   /// released, so the screens of the report are not recorded.
   @objc public func takeReplay(_ budgetBytes: Double, originMs: Double, done: @escaping NabrilaDone) {
     work(done, "io") {
-      // The disk is read here, off the main thread; with little left the report goes without video.
-      let signals = DeviceSignals.read(directory: FileManager.default.temporaryDirectory)
-      // Main only reads the view tree and draws the window; the masks and the JPEG of the frame
-      // that marks this moment are made below, off the main thread.
-      final class Moment: @unchecked Sendable {
-        var recorder: ReplayRecorder?
-        var pending: PendingCapture?
-        var motion: MotionLog?
-        var held: PaceLog?
-        var videoQuality = 0.5
-      }
-      let moment = Moment()
-      let ready = DispatchSemaphore(value: 0)
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated {
-          moment.videoQuality = self.replayVideoQuality
-          guard let recorder = self.recorder, recorder.videoAllowed(signals) else {
-            ready.signal()
-            return
-          }
-          moment.recorder = recorder
-          recorder.captureNow { pending in
-            moment.pending = pending
-            // Pausing lets go of whatever is moving, so the movement is whole.
-            recorder.pause()
-            moment.motion = recorder.motion.log
-            moment.held = recorder.held
-            ready.signal()
-          }
+      guard let frozen = try self.freeze(originMs) else { return Self.answer(nil) }
+      var taken: TakenReplay?
+      defer { if taken == nil { try? self.releaseReplay(frozen.ref) } }
+      taken = try self.taker.pack(frozen.ref, budgetBytes: Self.safeInt(budgetBytes, fallback: 0))
+      return Self.answer(taken)
+    }
+  }
+
+  @objc public func freezeReplay(_ originMs: Double, done: @escaping NabrilaDone) {
+    work(done, "io") {
+      let frozen = try self.freeze(originMs)
+      let times = frozen?.frames.map(\.atMs) ?? []
+      return ["ref": frozen?.ref ?? "", "spanMs": Double((times.last ?? 0) - (times.first ?? 0))] as [String: Any]
+    }
+  }
+
+  @objc public func packReplay(_ ref: String, budgetBytes: Double, done: @escaping NabrilaDone) {
+    work(done, "io") {
+      Self.answer(try self.taker.pack(ref, budgetBytes: Self.safeInt(budgetBytes, fallback: 0)))
+    }
+  }
+
+  private static func answer(_ taken: TakenReplay?) -> [String: Any] {
+    [
+      "ref": taken?.ref ?? "", "bytes": Double(taken?.bytes ?? 0), "metaJson": taken?.metaJson ?? "",
+      "originMs": Double(taken?.originMs ?? 0),
+    ]
+  }
+
+  /// Pauses the recording and freezes what it kept, with a picture of this moment while the app is
+  /// still what is on screen. Nil, and the recording goes on, when there is nothing. Never on main.
+  private func freeze(_ originMs: Double) throws -> FrozenReplay? {
+    // The disk is read here, off the main thread; with little left the report goes without video.
+    let signals = DeviceSignals.read(directory: FileManager.default.temporaryDirectory)
+    // Main only reads the view tree and draws the window; the masks and the JPEG of the frame
+    // that marks this moment are made below, off the main thread.
+    final class Moment: @unchecked Sendable {
+      var recorder: ReplayRecorder?
+      var pending: PendingCapture?
+      var motion: MotionLog?
+      var held: PaceLog?
+      var videoQuality = 0.5
+    }
+    let moment = Moment()
+    let ready = DispatchSemaphore(value: 0)
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated {
+        moment.videoQuality = self.replayVideoQuality
+        guard let recorder = self.recorder, recorder.videoAllowed(signals) else {
+          ready.signal()
+          return
+        }
+        moment.recorder = recorder
+        recorder.captureNow { pending in
+          moment.pending = pending
+          // Pausing lets go of whatever is moving, so the movement is whole.
+          recorder.pause()
+          moment.motion = recorder.motion.log
+          moment.held = recorder.held
+          ready.signal()
         }
       }
-      ready.wait()
-      let recorder = moment.recorder
-      let videoQuality = moment.videoQuality
-      // `keep` returns once the frame is in the store, so `snapshot()` holds it.
-      if let pending = moment.pending { recorder?.keep(pending) }
-      let frames = recorder?.snapshot() ?? []
-      var taken: TakenReplay?
-      do {
-        taken = try self.taker.take(
-          frames: frames, budgetBytes: Self.safeInt(budgetBytes, fallback: 0),
-          originMs: Self.safeInt(originMs, fallback: 0), videoQuality: videoQuality, motion: moment.motion,
-          held: moment.held)
-      } catch {
-        self.resumeReplay()
-        throw error
-      }
-      if taken == nil { self.resumeReplay() }
-      return [
-        "ref": taken?.ref ?? "", "bytes": Double(taken?.bytes ?? 0), "metaJson": taken?.metaJson ?? "",
-        "originMs": Double(taken?.originMs ?? 0),
-      ] as [String: Any]
     }
+    ready.wait()
+    let recorder = moment.recorder
+    let videoQuality = moment.videoQuality
+    // `keep` returns once the frame is in the store, so `snapshot()` holds it.
+    if let pending = moment.pending { recorder?.keep(pending) }
+    let frames = recorder?.snapshot() ?? []
+    var frozen: FrozenReplay?
+    defer { if frozen == nil { resumeReplay() } }
+    frozen = try taker.freeze(
+      frames: frames, originMs: Self.safeInt(originMs, fallback: 0), videoQuality: videoQuality,
+      motion: moment.motion, held: moment.held)
+    return frozen
+  }
+
+  private func releaseReplay(_ ref: String) throws {
+    if try taker.release(ref) { resumeReplay() }
   }
 
   /// Frames are taken only between `startReplay` and `stopReplay`; both are safe to repeat.
@@ -199,8 +226,7 @@ public final class NabrilaNative: NSObject {
 
   @objc public func releaseAttachment(_ ref: String, done: @escaping NabrilaDone) {
     work(done, "io") {
-      defer { if ref.hasPrefix(ReplayTaker.refPrefix) { self.resumeReplay() } }
-      try self.attachments.release(ref)
+      if ref.hasPrefix(ReplayTaker.refPrefix) { try self.releaseReplay(ref) } else { try self.attachments.release(ref) }
       return nil
     }
   }

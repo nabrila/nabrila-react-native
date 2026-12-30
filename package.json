@@ -1,6 +1,6 @@
 {
   "name": "@nabrila/react-native",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Bug reports from a tester's phone: annotated screenshot, taps, route, console and network calls in one encrypted link.",
   "type": "commonjs",
   "main": "./lib/module/index.js",

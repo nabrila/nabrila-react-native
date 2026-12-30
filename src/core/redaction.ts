@@ -14,6 +14,8 @@ const MAX_BODY_PREVIEW = 8000;
 const MAX_PARSED_BODY = 200_000;
 const MAX_HEADERS = 50;
 const MAX_HEADER_VALUE = 1000;
+/** How far the comma that ends the header of a `data:` URL is looked for. */
+const MAX_DATA_HEADER = 256;
 /** How far past what is kept a long text is still read, so a secret at the edge is seen whole. */
 const CUT_MARGIN = 4096;
 /** A cut body must give this much past the preview before its first characters can be trusted. */
@@ -125,8 +127,27 @@ function redactPair(pair: string, query: boolean): string {
   return looksLikeSecret(value) ? `${raw}=${REDACTED}` : pair;
 }
 
+const DATA_SCHEME = /^\s*data:/i;
+const MEDIA_TYPE = /^[\w.+-]+\/[\w.+-]+/;
+
+/**
+ * A `data:` URL is the file itself (a photo, with where it was taken): only its type is kept.
+ * `start` is where what follows `data:` begins.
+ */
+function sanitizeDataUrl(url: string, start: number): string {
+  const head = url.slice(start, start + MAX_DATA_HEADER);
+  const comma = head.indexOf(',');
+  if (comma < 0) return `data:${REDACTED}`;
+  const header = head.slice(0, comma);
+  const type = (MEDIA_TYPE.exec(header)?.[0] ?? '').split('/').map(redactSegment).join('/');
+  const base64 = /;base64$/i.test(header) ? ';base64' : '';
+  return `data:${redactText(type)}${base64},${REDACTED}`;
+}
+
 /** Drops user info and fragment, and redacts sensitive query values and credential-like segments. */
 export function sanitizeUrl(url: string): string {
+  const data = DATA_SCHEME.exec(url);
+  if (data) return sanitizeDataUrl(url, data[0].length);
   const parsed = parseUrl(url);
   if (!parsed) return redactText(url);
   const path = parsed.path.split('/').map(redactSegment).join('/');
@@ -191,7 +212,14 @@ const COOKIE = /cookie/i;
 
 const AUTH_SCHEME = /\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]{8,}=*/gi;
 const AUTH_HINT = /(?:bearer|basic)\s/i;
-const JWT = /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*)+/g;
+/**
+ * A JWT, or a run that starts like one and has no such end. Every later `eyJ` of that run ends at the
+ * same place, so none of them is a JWT either: the run is taken whole and left as it is. With the end
+ * required, each `eyJ` was tried again, 273 ms on Hermes for 20,000 characters of `eyJ-eyJ-…`. Only a
+ * JWT holds a dot.
+ */
+const JWT_OR_RUN = /\beyJ[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*)+)?/g;
+const redactJwt = (run: string): string => (run.includes('.') ? REDACTED : run);
 
 const isPairWs = (c: number): boolean => c === 0x20 || (c >= 0x09 && c <= 0x0d) || c === 0xa0;
 
@@ -384,7 +412,7 @@ function redact(text: string, truncated: boolean): string {
   if (out.length >= 14 && AUTH_HINT.test(out)) {
     out = out.replace(AUTH_SCHEME, (_all, scheme: string) => `${scheme} ${REDACTED}`);
   }
-  if (out.includes('eyJ')) out = out.replace(JWT, REDACTED);
+  if (out.includes('eyJ')) out = out.replace(JWT_OR_RUN, redactJwt);
   if (out.includes(':') || out.includes('=')) out = redactPairs(out, truncated);
   if (out.includes('@')) out = out.replace(EMAIL, REDACTED);
   return out;

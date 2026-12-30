@@ -64,6 +64,21 @@ static NabrilaNative *native(void)
   [native() takeReplay:budgetBytes originMs:originMs done:settle(resolve, reject)];
 }
 
+- (void)freezeReplay:(double)originMs
+             resolve:(RCTPromiseResolveBlock)resolve
+              reject:(RCTPromiseRejectBlock)reject
+{
+  [native() freezeReplay:originMs done:settle(resolve, reject)];
+}
+
+- (void)packReplay:(NSString *)ref
+       budgetBytes:(double)budgetBytes
+           resolve:(RCTPromiseResolveBlock)resolve
+            reject:(RCTPromiseRejectBlock)reject
+{
+  [native() packReplay:ref budgetBytes:budgetBytes done:settle(resolve, reject)];
+}
+
 - (void)startReplay:(JS::NativeNabrila::NativeReplayOptions &)options
 {
   [native() startReplay:@{

@@ -1,3 +1,24 @@
+## 0.5.1
+
+- Drawing on the screenshot keeps up with the finger, however much is already drawn.
+  Each move, each zoom and each key typed in the note drew every stroke again; now only
+  the end of the stroke that is growing is drawn.
+- The report screen opens as soon as the screenshot is taken. Before, tapping the
+  button showed nothing until the video of the replay was made, up to 8 seconds.
+  The last moments are frozen before the screen opens, so nothing of the report
+  gets into the video, and only Send waits for it, if it is not ready yet.
+- Saved reports go out sooner once the network is back. Opening the app, or returning
+  to it, tries the ones that only the network delayed, and the first report that gets
+  through takes the rest with it. Before, each one waited for its own next try, up to
+  an hour and a bit later. Without a network, opening the app tries at most once every
+  few minutes, and a wait the server asked for is never cut short.
+- **Privacy fix.** A request to a `data:` URL, which holds the file itself, is recorded as
+  `data:image/jpeg;base64,[REDACTED]`. Before, the report carried the first 2,000 characters
+  of the file, which in a photo can say where it was taken.
+- Fixed: a long text of repeated `eyJ-` could block the app while it was redacted.
+- On Android, the replay video is ready sooner when a report is sent: its pictures are
+  handed to the encoder a row at a time. The video is the same.
+
 ## 0.5.0
 
 - **Privacy fix.** A log with an `Authorization` header hides the credentials of any

@@ -1,6 +1,14 @@
+import { memo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { tokens } from '../generated/tokens.ts';
-import { strokeSegments, strokeWidths, type Annotation, type Size } from './annotations.ts';
+import {
+  strokePieces,
+  strokeSegments,
+  strokeWidths,
+  type Annotation,
+  type Point,
+  type Size,
+} from './annotations.ts';
 
 const { stroke: STROKE, halo: HALO, block: BLOCK } = tokens.annotationPalette;
 
@@ -16,7 +24,6 @@ export function StrokeLayer({
   annotations: readonly Annotation[];
   size: Size;
 }) {
-  const { line, halo } = strokeWidths(size.width);
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
       {annotations.map((note, index) =>
@@ -33,40 +40,99 @@ export function StrokeLayer({
             }}
           />
         ) : (
-          [halo, line].map((width, layer) => [
-            ...strokeSegments(note.points, size).map((segment, i) => (
-              <View
-                key={`${index}-${layer}-s${i}`}
-                style={{
-                  position: 'absolute',
-                  left: segment.cx - (segment.length + width) / 2,
-                  top: segment.cy - width / 2,
-                  width: segment.length + width,
-                  height: width,
-                  borderRadius: width / 2,
-                  backgroundColor: layer === 0 ? HALO : STROKE,
-                  transform: [{ rotate: `${segment.angle}deg` }],
-                }}
-              />
-            )),
-            // A round dot on every point closes the joints, so no piece of the line goes missing.
-            ...note.points.map((point, i) => (
-              <View
-                key={`${index}-${layer}-d${i}`}
-                style={{
-                  position: 'absolute',
-                  left: point.x * size.width - width / 2,
-                  top: point.y * size.height - width / 2,
-                  width,
-                  height: width,
-                  borderRadius: width / 2,
-                  backgroundColor: layer === 0 ? HALO : STROKE,
-                }}
-              />
-            )),
-          ])
+          <StrokeView key={index} points={note.points} width={size.width} height={size.height} />
         )
       )}
     </View>
   );
 }
+
+type StrokeProps = { points: readonly Point[]; width: number; height: number };
+
+/**
+ * One stroke, on a picture of `width` by `height`. It takes four views per point, and a finger adds
+ * points many times a second: only the pieces with new points are drawn again. The whole halo goes
+ * under the whole line, and in each of them the bars go under the dots.
+ */
+const StrokeView = memo(function StrokeView({ points, width, height }: StrokeProps) {
+  const pieces = strokePieces(points);
+  const { line, halo } = strokeWidths(width);
+  return (
+    <View style={StyleSheet.absoluteFill}>
+      {[halo, line].map((thickness, layer) => {
+        const shared = { width, height, thickness, color: layer === 0 ? HALO : STROKE };
+        return [
+          ...pieces.map((piece, i) => (
+            <Bars key={`${layer}-s${i}`} points={piece} from={pieces[i - 1]?.at(-1)} {...shared} />
+          )),
+          // A round dot on every point closes the joints, so no piece of the line goes missing.
+          ...pieces.map((piece, i) => <Dots key={`${layer}-d${i}`} points={piece} {...shared} />),
+        ];
+      })}
+    </View>
+  );
+});
+
+type PieceProps = StrokeProps & {
+  /** The last point of the piece before, where the first bar of this one starts. */
+  from?: Point | undefined;
+  thickness: number;
+  color: string;
+};
+
+/**
+ * Whether two pieces draw the same. A point is never edited in place, only replaced, so the same
+ * objects are the same places; all of them are compared, whatever was undone or drawn in between.
+ */
+const samePiece = (a: PieceProps, b: PieceProps): boolean =>
+  a.width === b.width &&
+  a.height === b.height &&
+  a.thickness === b.thickness &&
+  a.color === b.color &&
+  a.from === b.from &&
+  a.points.length === b.points.length &&
+  a.points.every((point, i) => point === b.points[i]);
+
+const Bars = memo(function Bars(props: PieceProps) {
+  const { points, from, thickness, color } = props;
+  return (
+    <View style={StyleSheet.absoluteFill}>
+      {strokeSegments(from ? [from, ...points] : points, props).map((segment, i) => (
+        <View
+          key={i}
+          style={{
+            position: 'absolute',
+            left: segment.cx - (segment.length + thickness) / 2,
+            top: segment.cy - thickness / 2,
+            width: segment.length + thickness,
+            height: thickness,
+            borderRadius: thickness / 2,
+            backgroundColor: color,
+            transform: [{ rotate: `${segment.angle}deg` }],
+          }}
+        />
+      ))}
+    </View>
+  );
+}, samePiece);
+
+const Dots = memo(function Dots({ points, width, height, thickness, color }: PieceProps) {
+  return (
+    <View style={StyleSheet.absoluteFill}>
+      {points.map((point, i) => (
+        <View
+          key={i}
+          style={{
+            position: 'absolute',
+            left: point.x * width - thickness / 2,
+            top: point.y * height - thickness / 2,
+            width: thickness,
+            height: thickness,
+            borderRadius: thickness / 2,
+            backgroundColor: color,
+          }}
+        />
+      ))}
+    </View>
+  );
+}, samePiece);

@@ -1,29 +1,29 @@
 import { guardAsync } from '../guard.ts';
-import type { ReplayMeta } from '../engine/report-schema.ts';
 import {
-  captureForReport,
   freezeEvents,
+  freezeForReport,
   releaseCaptured,
   sendReport,
-  type Captured,
+  type Frozen,
 } from '../report.ts';
 import { NabrilaRuntime } from '../runtime.ts';
 import type { OpenResult } from '../types.ts';
 import { flowHost } from './host.ts';
-import { summarize } from './summary.ts';
+import { replaySeconds, summarize } from './summary.ts';
 
 /** Time for the SDK's own button to leave the screen before the picture is taken. */
 const BUTTON_LEAVES_MS = 48;
 
 /**
- * Opens the report flow: takes the screen (and the last moments) first, so the picture is of the
- * app and not of the flow, then shows the screens and waits for the person to finish. Without a
+ * Opens the report flow: takes the screen and freezes the last moments first, so the pictures are of
+ * the app and not of the flow, then shows the screens and waits for the person to finish. The video
+ * is made meanwhile, and only Send waits for it. Without a
  * `NabrilaScope` mounted there is nowhere to show them: the report is sent as `Nabrila.send` does.
  * Never rejects.
  */
 export async function openFlow(runtime: NabrilaRuntime): Promise<OpenResult> {
   if (!flowHost.isMounted()) return sendReport(runtime);
-  let captured: Captured | null = null;
+  let captured: Frozen | null = null;
   const gone = () => !flowHost.isMounted() || NabrilaRuntime.current !== runtime;
   function cancel(): OpenResult {
     if (captured) {
@@ -42,14 +42,14 @@ export async function openFlow(runtime: NabrilaRuntime): Promise<OpenResult> {
     // does inside the flow (the taps on Next or Send, the logs the flow makes).
     const snapshot = freezeEvents(runtime);
     runtime.paused = true;
-    captured = await captureForReport(runtime);
+    captured = await freezeForReport(runtime);
     if (gone()) return cancel();
     const { png, replay } = captured;
     const imageUri = png
       ? await runtime.deps.flow?.attachmentUri?.(png.ref).catch(() => null)
       : null;
     if (gone()) return cancel();
-    const seconds = replay ? replaySeconds(replay.meta) : null;
+    const seconds = replaySeconds(replay?.spanMs);
     const summary = summarize(snapshot.events, seconds, snapshot.context.keys());
     return await new Promise<OpenResult>((resolve) => {
       flowHost.present({
@@ -77,15 +77,6 @@ export async function openFlow(runtime: NabrilaRuntime): Promise<OpenResult> {
       message: error instanceof Error ? error.message : String(error),
     };
   }
-}
-
-/** Seconds the recording covers, from its frames; `null` when it has none. */
-function replaySeconds(meta: ReplayMeta): number | null {
-  const frames = meta.frames as ReadonlyArray<{ tMs: number }>;
-  const first = frames[0];
-  const last = frames[frames.length - 1];
-  if (!first || !last) return null;
-  return Math.max(1, Math.round((last.tMs - first.tMs) / 1000));
 }
 
 /** One flow at a time: a second request (a tap, a shake) shares the one that is running. */

@@ -7,6 +7,7 @@ import {
   sealRequestFor,
   type AppInfo,
   type DeviceInfo,
+  type FrozenReplay,
   type ManifestInput,
   type ReplayTake,
   type PendingReport,
@@ -108,19 +109,28 @@ export function freezeEvents(runtime: NabrilaRuntime): EventsSnapshot {
 /** What was taken of the phone before the report: the screenshot and the last moments' video. */
 export type Captured = { png: Screenshot | null; replay: ReplayTake | null };
 
-/** Takes the screen and the recording. A step that fails is left out: the report still goes. */
-export async function captureForReport(runtime: NabrilaRuntime): Promise<Captured> {
-  const { ports } = runtime.deps;
-  const png = await orNull(() => ports.capture.captureScreen({ maxSide: MAX_IMAGE_SIDE }));
-  const replay = runtime.replayOn
-    ? await orNull(() => ports.replay.take(replayBudget(png?.bytes ?? 0)))
-    : null;
+/** The same for the report screens, which do not wait for the video. */
+export type Frozen = { png: Screenshot | null; replay: FrozenReplay | null };
+
+/** Takes the screen, then what `last` gives. A step that fails is left out: the report still goes. */
+async function capture<T>(runtime: NabrilaRuntime, last: (budgetBytes: number) => Promise<T>) {
+  const { capture: screen } = runtime.deps.ports;
+  const png = await orNull(() => screen.captureScreen({ maxSide: MAX_IMAGE_SIDE }));
+  const replay = runtime.replayOn ? await orNull(() => last(replayBudget(png?.bytes ?? 0))) : null;
   if (!replay && runtime.paused) runtime.resetReplay();
   return { png, replay };
 }
 
+/** Takes the screen and the recording, whole. */
+export const captureForReport = (runtime: NabrilaRuntime): Promise<Captured> =>
+  capture(runtime, (budgetBytes) => runtime.deps.ports.replay.take(budgetBytes));
+
+/** Takes the screen and freezes the recording: its video is made while the report is written. */
+export const freezeForReport = (runtime: NabrilaRuntime): Promise<Frozen> =>
+  capture(runtime, (budgetBytes) => runtime.deps.ports.replay.freeze(budgetBytes));
+
 /** Lets go of what was captured. Never throws. */
-export function releaseCaptured(runtime: NabrilaRuntime, captured: Captured): void {
+export function releaseCaptured(runtime: NabrilaRuntime, captured: Captured | Frozen): void {
   for (const attachment of [captured.png, captured.replay]) {
     if (attachment) void runtime.deps.ports.capture.release(attachment.ref).catch(() => undefined);
   }

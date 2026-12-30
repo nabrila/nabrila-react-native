@@ -9,10 +9,23 @@ struct TakenReplay {
   let originMs: Int
 }
 
+/// What the replay kept until the report was opened. Nothing that is drawn later gets in: the frames
+/// are pictures already masked, and `motion` and `held` are already written.
+struct FrozenReplay {
+  let ref: String
+  /// Emptied once they are packed.
+  var frames: [ReplayFrame]
+  let originMs: Int
+  let videoQuality: Double
+  let motion: String?
+  let held: String?
+}
+
 /// Freezes what the `ReplayRecorder` kept and packs it as the Flutter SDK does: an MP4 from the
 /// shared `VideoEncoder`, or the single JPEGs when the encoder fails, hangs or is not worth
-/// sending. Recording stays paused until the replay is released (`refPrefix` refs), so the screens
-/// of the report are not recorded.
+/// sending. The two halves are apart so that the report opens without waiting for the video.
+/// Recording stays paused until the replay is released (`refPrefix` refs), whether or not there is a
+/// video by then, so the screens of the report are not recorded.
 final class ReplayTaker: @unchecked Sendable {
   static let refPrefix = "replay-"
   private static let videoTimeout: TimeInterval = 8
@@ -21,6 +34,10 @@ final class ReplayTaker: @unchecked Sendable {
   /// The encoder is not thread-safe and some phones' encoders hang (reported on HyperOS): one
   /// serial queue, and a bounded wait after which the report goes out with single frames.
   private let videoQueue = DispatchQueue(label: "com.nabrila.replay.video", qos: .utility)
+  /// Held by a write of its file and by its release, so that no file outlives the release.
+  private let lock = NSLock()
+  /// The one that keeps the recording paused. A report is made at a time: a new one replaces it.
+  private var current: FrozenReplay?
 
   init(attachments: Attachments) {
     self.attachments = attachments
@@ -28,38 +45,68 @@ final class ReplayTaker: @unchecked Sendable {
 
   /// Nil when there is nothing to send. `motion` describes movement between frames and
   /// `held` records when something held the replay back.
-  func take(
-    frames: [ReplayFrame], budgetBytes: Int, originMs: Int, videoQuality: Double, motion: MotionLog? = nil,
-    held: PaceLog? = nil
-  ) throws -> TakenReplay? {
-    if frames.isEmpty { return nil }
-    let origin = originMs > 0 ? min(originMs, frames[0].atMs) : frames[0].atMs
-    // Nothing before the first picture: there is nothing to move there.
-    let moved = motion?.json(originMs: origin, sinceMs: frames[0].atMs)
-    let pace = held?.json(originMs: origin, fromMs: frames[0].atMs, untilMs: epochMs())
-    let packed = ReplayPacker.pack(
-      frames: frames, originMs: origin, budget: budgetBytes, motion: moved, pace: pace
-    ) { jpegs, times, width, height in
-      self.encodeVideo(jpegs, times, width, height, quality: videoQuality)
-    }
-    guard let packed else { return nil }
-    let made = try attachments.create(kind: "replay", ext: packed.isVideo ? "mp4" : "jpegs")
-    do {
-      try packed.blob.write(to: made.url)
-    } catch {
-      try? FileManager.default.removeItem(at: made.url)
-      throw error
-    }
-    return TakenReplay(ref: made.ref, bytes: packed.blob.count, metaJson: packed.metaJson, originMs: origin)
+  func freeze(
+    frames: [ReplayFrame], originMs: Int, videoQuality: Double, motion: MotionLog? = nil, held: PaceLog? = nil
+  ) throws -> FrozenReplay? {
+    guard let first = frames.first else { return nil }
+    let origin = originMs > 0 ? min(originMs, first.atMs) : first.atMs
+    let frozen = FrozenReplay(
+      ref: try attachments.create(kind: "replay", ext: "take").ref, frames: frames, originMs: origin,
+      videoQuality: videoQuality,
+      // Nothing before the first picture: there is nothing to move there.
+      motion: motion?.json(originMs: origin, sinceMs: first.atMs),
+      held: held?.json(originMs: origin, fromMs: first.atMs, untilMs: epochMs()))
+    locked { current = frozen }
+    return frozen
   }
 
-  private func encodeVideo(_ jpegs: [Data], _ times: [Int], _ width: Int, _ height: Int, quality: Double) -> Data? {
+  /// Nil when there is nothing to send, or when `ref` was released meanwhile.
+  func pack(_ ref: String, budgetBytes: Int) throws -> TakenReplay? {
+    guard let frozen = locked({ current }), frozen.ref == ref else { return nil }
+    let packed = ReplayPacker.pack(
+      frames: frozen.frames, originMs: frozen.originMs, budget: budgetBytes, motion: frozen.motion,
+      pace: frozen.held
+    ) { jpegs, times, width, height in
+      self.encodeVideo(jpegs, times, width, height, of: frozen)
+    }
+    return try locked {
+      guard current?.ref == ref else { return nil }
+      current?.frames = []
+      guard let packed else { return nil }
+      try packed.blob.write(to: try attachments.file(ref))
+      return TakenReplay(
+        ref: ref, bytes: packed.blob.count, metaJson: packed.metaJson, originMs: frozen.originMs)
+    }
+  }
+
+  /// Deletes the file of `ref`, or stops it from being made. False when another report still keeps
+  /// the recording paused.
+  func release(_ ref: String) throws -> Bool {
+    try locked {
+      try attachments.release(ref)
+      guard current == nil || current?.ref == ref else { return false }
+      current = nil
+      return true
+    }
+  }
+
+  private func locked<T>(_ work: () throws -> T) rethrows -> T {
+    lock.lock()
+    defer { lock.unlock() }
+    return try work()
+  }
+
+  private func encodeVideo(
+    _ jpegs: [Data], _ times: [Int], _ width: Int, _ height: Int, of frozen: FrozenReplay
+  ) -> Data? {
     final class Box: @unchecked Sendable { var data: Data? }
     let box = Box()
     let done = DispatchSemaphore(value: 0)
     videoQueue.async {
+      // With the report closed it stops, so the next one does not wait for this video.
       box.data = try? VideoEncoder.encode(
-        frames: jpegs, times: times, width: width, height: height, quality: quality)
+        frames: jpegs, times: times, width: width, height: height, quality: frozen.videoQuality,
+        wanted: { self.locked { self.current?.ref == frozen.ref } })
       done.signal()
     }
     return done.wait(timeout: .now() + Self.videoTimeout) == .success ? box.data : nil

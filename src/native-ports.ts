@@ -1,6 +1,6 @@
 import { toBase64url } from './engine/base64url.ts';
 import type { DeviceInfo, PlatformPorts, ReplayTake, UploadBody } from './core/index.ts';
-import type { Spec } from './NativeNabrila';
+import type { NativeReplayTake, Spec } from './NativeNabrila';
 
 /** A native rejection with the `code` the native side gave it (`too_large`, `unsupported`…). */
 export class NativeError extends Error {
@@ -44,6 +44,23 @@ const bodyFields = (body: UploadBody | null) =>
       ? { bodyFile: body.name, bodyBase64: '' }
       : { bodyFile: '', bodyBase64: toBase64(body.bytes) };
 
+/** What the native side packed; `null` for an empty ref. */
+const takeOf = (taken: NativeReplayTake): ReplayTake | null =>
+  taken.ref === ''
+    ? null
+    : {
+        ref: taken.ref,
+        bytes: taken.bytes,
+        meta: JSON.parse(taken.metaJson),
+        ...(taken.originMs ? { originMs: taken.originMs } : {}),
+      };
+
+/** From the first picture to the last, or `null` without any. */
+export function replaySpan({ frames }: ReplayTake['meta']): number | null {
+  const [first, last] = [frames[0], frames[frames.length - 1]];
+  return first && last ? last.tMs - first.tMs : null;
+}
+
 /**
  * The core's {@link PlatformPorts} on top of the native module. Only small text, references and
  * sizes pass through: the screenshot, the replay and the sealed envelope stay on the native side.
@@ -56,21 +73,31 @@ export function createNativePorts(
   /** When the oldest event happened, so the replay's frames share its clock; `null` if none. */
   replayOrigin: () => number | null = () => null
 ): PlatformPorts {
+  const take = async (budgetBytes: number) =>
+    takeOf(await mapped(() => native.takeReplay(budgetBytes, replayOrigin() ?? 0)));
   return {
     capture: {
       captureScreen: (options) => mapped(() => native.captureScreen(options)),
       release: (ref) => mapped(() => native.releaseAttachment(ref)),
     },
     replay: {
-      async take(budgetBytes) {
-        const taken = await mapped(() => native.takeReplay(budgetBytes, replayOrigin() ?? 0));
-        if (taken.ref === '') return null;
-        return {
-          ref: taken.ref,
-          bytes: taken.bytes,
-          meta: JSON.parse(taken.metaJson),
-          ...(taken.originMs ? { originMs: taken.originMs } : {}),
-        } as ReplayTake;
+      take,
+      async freeze(budgetBytes) {
+        // An older native build (new JavaScript sent over the air) only takes it whole.
+        if (typeof native.freezeReplay !== 'function') {
+          const taken = await take(budgetBytes);
+          return (
+            taken && {
+              ref: taken.ref,
+              spanMs: replaySpan(taken.meta),
+              taken: Promise.resolve(taken),
+            }
+          );
+        }
+        const { ref, spanMs } = await mapped(() => native.freezeReplay(replayOrigin() ?? 0));
+        if (ref === '') return null;
+        const taken = mapped(() => native.packReplay(ref, budgetBytes)).then(takeOf);
+        return { ref, spanMs, taken: taken.catch(() => null) };
       },
     },
     seal: {

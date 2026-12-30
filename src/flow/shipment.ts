@@ -1,4 +1,4 @@
-import type { DeliveryOutcome, PendingReport, ReplayTake, Screenshot } from '../core/index.ts';
+import type { DeliveryOutcome, FrozenReplay, PendingReport, Screenshot } from '../core/index.ts';
 import { failureOf, sealCaptured, type EventsSnapshot, type ReportInput } from '../report.ts';
 import type { NabrilaRuntime } from '../runtime.ts';
 
@@ -17,7 +17,7 @@ export class Shipment {
   constructor(
     private readonly runtime: NabrilaRuntime,
     private readonly png: Screenshot | null,
-    private readonly replay: ReplayTake | null,
+    private readonly replay: FrozenReplay | null,
     private readonly snapshot: EventsSnapshot
   ) {}
 
@@ -42,12 +42,7 @@ export class Shipment {
             return { kind: 'drawingLost' };
           }
         }
-        this.pending = await sealCaptured(
-          this.runtime,
-          input,
-          { png: this.burned ?? this.png, replay: this.replay },
-          this.snapshot
-        );
+        this.pending = await this.seal(input);
       }
       const outcome = await this.runtime.delivery.deliver(this.pending);
       if (outcome.kind === 'failed' && !outcome.saved) {
@@ -63,6 +58,21 @@ export class Shipment {
       return failure.kind === 'failed'
         ? failure
         : { kind: 'failed', failure: 'server', saved: this.pending !== null };
+    }
+  }
+
+  /**
+   * Waits for the video, when it is still being made, and seals. The person may leave the app right
+   * after Send: iOS is asked for the time to end this, or the report would not be on the phone yet.
+   */
+  private async seal(input: ReportInput): Promise<PendingReport> {
+    const { background } = this.runtime.deps.ports;
+    const task = await background.begin().catch(() => null);
+    try {
+      const captured = { png: this.burned ?? this.png, replay: (await this.replay?.taken) ?? null };
+      return await sealCaptured(this.runtime, input, captured, this.snapshot);
+    } finally {
+      if (task !== null) void background.end(task).catch(() => undefined);
     }
   }
 

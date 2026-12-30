@@ -74,7 +74,22 @@ export interface CapturePort {
   release(ref: string): Promise<void>;
 }
 
+/** The last moments, already frozen: what happens from here on is not in them. */
+export type FrozenReplay = {
+  /** Opaque to JavaScript. Releasing it lets go of the frames, stops the packing and records again. */
+  ref: string;
+  /** From the first picture to the last, or `null` without any. */
+  spanMs: number | null;
+  /** The same moments packed, `null` when they could not be. Never rejects. */
+  taken: Promise<ReplayTake | null>;
+};
+
 export interface ReplayPort {
+  /**
+   * Freezes the last moments and starts packing them to at most `budgetBytes`, without waiting for
+   * it, or `null` when there is nothing to send.
+   */
+  freeze(budgetBytes: number): Promise<FrozenReplay | null>;
   /** The last moments packed to at most `budgetBytes`, or `null` when there is nothing to send. */
   take(budgetBytes: number): Promise<ReplayTake | null>;
 }

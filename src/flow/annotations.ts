@@ -50,6 +50,16 @@ export function strokeSegments(points: readonly Point[], size: Size): Segment[] 
   return out;
 }
 
+/** Points in a piece of a stroke: a finger that moves redraws one piece, however long the stroke. */
+export const PIECE_POINTS = 16;
+
+/** The points of a stroke cut into pieces of `PIECE_POINTS`, in order; the last one has the rest. */
+export function strokePieces(points: readonly Point[]): Point[][] {
+  return Array.from({ length: Math.ceil(points.length / PIECE_POINTS) }, (_, i) =>
+    points.slice(i * PIECE_POINTS, (i + 1) * PIECE_POINTS)
+  );
+}
+
 /** The rectangle with corners `a` and `b`, whichever way the finger went. */
 export function blockRect(a: Point, b: Point): Rect {
   return {

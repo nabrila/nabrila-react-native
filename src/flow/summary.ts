@@ -14,6 +14,10 @@ export type ReportSummary = {
   contextKeys: string[];
 };
 
+/** Seconds a recording covers, given the time from its first picture to its last. */
+export const replaySeconds = (spanMs: number | null | undefined): number | null =>
+  spanMs == null ? null : Math.max(1, Math.round(spanMs / 1000));
+
 export const EMPTY_SUMMARY: ReportSummary = {
   taps: 0,
   screens: 0,

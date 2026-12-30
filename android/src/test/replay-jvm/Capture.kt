@@ -17,13 +17,17 @@ internal class ScreenCapture {
   val moving = false
   var fail = false
   var attempts = 0
+  /** Holds back the end of a copy, which is then [late]. */
+  var slow = false
+  var late: (() -> Unit)? = null
   fun watch(activity: Activity?) = Unit
   fun hides(view: View, options: MaskOptions) = false
   fun hiddenSpots(view: View, options: MaskOptions): HiddenSpots = error("No masks")
   fun start(activity: Activity, side: Int, masks: MaskOptions, reuse: (Int, Int) -> Bitmap?,
             evenIfAnimating: Boolean, onRecheck: (Long) -> Unit, done: (Bitmap?, Throwable?) -> Unit): Long {
     attempts++
-    if (fail) done(null, RuntimeException("Copy timeout")) else done(Bitmap(), null)
+    if (slow) late = { done(Bitmap(), null) }
+    else if (fail) done(null, RuntimeException("Copy timeout")) else done(Bitmap(), null)
     return 1
   }
 }

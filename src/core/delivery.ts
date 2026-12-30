@@ -4,7 +4,8 @@
  * refuses it for good. A refusal of the team's plan (month used up, app paused) is not for good:
  * the report waits for the 1st or for the team to change its plan. Whatever could not go out is
  * tried again when the app starts, when it comes back to the foreground (the platform layer calls
- * {@link ReportDelivery.drain}), and on a growing timer while it stays open.
+ * {@link ReportDelivery.wake}), when another report reaches the server, and on a growing timer
+ * while it stays open.
  *
  * A port of `delivery.dart`. Time, sleeping, timers, storage and the network enter by constructor.
  */
@@ -21,6 +22,7 @@ import type {
   TimerHandle,
 } from './ports.ts';
 import { markSent, quietly, sendWithQuickRetries } from './delivery-support.ts';
+import { NetworkWake } from './network-wake.ts';
 import { PlanHolds } from './plan-holds.ts';
 import {
   storeKey,
@@ -62,6 +64,7 @@ export class ReportDelivery {
   /** Claimed reports invalidated by `discardAll`: deleted on release instead of drained. */
   private readonly discardedClaimed = new Set<string>();
   private readonly holds: PlanHolds;
+  private readonly network: NetworkWake;
   private running: Promise<void> | null = null;
   private drainAgain = false;
   /** Bumped by `discardAll`: an upload that started in an earlier epoch does not write back. */
@@ -71,6 +74,7 @@ export class ReportDelivery {
 
   constructor(private readonly options: DeliveryOptions) {
     this.holds = new PlanHolds(options.outbox, this.claimed, () => this.drainIfIdle());
+    this.network = new NetworkWake(options.upload.clock, options.random ?? Math.random);
   }
 
   private get config(): UploadConfig {
@@ -82,10 +86,23 @@ export class ReportDelivery {
     return this.delivered;
   }
 
-  /** Starts the background drain: now, and on the timer after each pass. */
-  start(): void {
+  /**
+   * Starts the background drain: now, and on the timer after each pass. `wake` says that a person
+   * just opened the app (see {@link wake}); a browser extension, whose worker starts again every
+   * few seconds, does not say it.
+   */
+  start(options: { wake?: boolean } = {}): void {
     this.closed = false;
-    void this.drain();
+    void (options.wake ? this.wake() : this.drain());
+  }
+
+  /**
+   * The app was opened or came back to the foreground: a drain that also tries the reports delayed
+   * only by the network, at most once every few minutes (`WAKE_FLOOR_MS`) while it keeps failing.
+   */
+  wake(): Promise<void> {
+    this.network.request();
+    return this.drain();
   }
 
   dispose(): void {
@@ -151,6 +168,7 @@ export class ReportDelivery {
       // The tester sees the link now; only a key still to store keeps it.
       await quietly(() => markSent(pending, result, true));
       await quietly(() => this.holds.wake(pending));
+      if (this.network.reachedWatched(pending.endpoint)) this.drainIfIdle();
       return { kind: 'sent', result };
     } catch (error) {
       if (!(error instanceof UploadException)) throw error;
@@ -163,15 +181,21 @@ export class ReportDelivery {
         await quietly(() => pending.remove());
         return { kind: 'failed', failure: error.failure, saved: false };
       }
-      await quietly(() =>
-        pending.failed({ retryAfter: error.retryAfter, waitsForPlan: error.waitsForPlan })
-      );
+      await quietly(() => this.failed(pending, error));
       if (error.waitsForPlan) {
         this.holds.planHolds = true;
         await quietly(() => this.holds.holdOthers(pending));
       }
       return { kind: 'failed', failure: error.failure, saved: true };
     }
+  }
+
+  /** Records why `pending` did not go out, on disk and for the reports waiting with it. */
+  private failed(pending: PendingReport, error: UploadException, early = false): Promise<void> {
+    const { retryAfter, waitsForPlan } = error;
+    this.network.failed(pending, waitsForPlan ? null : retryAfter, early);
+    const network = error.failure === 'network';
+    return pending.failed({ retryAfter, waitsForPlan, network, early });
   }
 
   /** The capture flow closed: its report, if still waiting, now belongs to the drain. */
@@ -193,8 +217,8 @@ export class ReportDelivery {
   }
 
   /**
-   * Sends every waiting report that is due, oldest first. A call during a running drain makes it go
-   * round once more and waits for it.
+   * Sends every waiting report that is due (or that `NetworkWake` lets go early), oldest first. A
+   * call during a running drain makes it go round once more and waits for it.
    */
   drain(): Promise<void> {
     if (this.closed) return Promise.resolve();
@@ -240,7 +264,7 @@ export class ReportDelivery {
     const now = this.config.clock();
     const held = all.filter((p) => !p.sent && p.waitsForPlan && !p.dueAt(now));
     this.holds.markScanned(held.length > 0);
-    for (const pending of all) {
+    for (const pending of this.network.begin(all)) {
       if (this.closed || epoch !== this.epoch) return;
       if (this.claimed.has(pending.name)) continue;
       const like = pending.sent
@@ -250,26 +274,31 @@ export class ReportDelivery {
         if (pending.dueAt(this.config.clock())) await quietly(() => pending.waitLike(like));
         continue;
       }
+      const early = !pending.dueAt(this.config.clock()) && this.network.allows(pending);
       // One odd report never stops the others.
       try {
-        if (!(await this.drainOne(pending, held))) return;
+        if (!(await this.drainOne(pending, held, early))) return;
       } catch (error) {
         if (epoch !== this.epoch) return;
         this.config.log?.(`could not send a saved report: ${String(error)}`);
-        await quietly(() => pending.failed());
+        if (!early || pending.sent) await quietly(() => pending.failed());
       }
     }
   }
 
   /** Handles one waiting report. False when the network is down and the round should stop. */
-  private async drainOne(pending: PendingReport, held: PendingReport[]): Promise<boolean> {
+  private async drainOne(
+    pending: PendingReport,
+    held: PendingReport[],
+    early: boolean
+  ): Promise<boolean> {
     if (pending.sent) {
       if (!pending.shown) this.announce(pending);
       if (pending.keyPending && pending.dueAt(this.config.clock()))
         await this.storeKeyLater(pending);
       return true;
     }
-    if (!pending.dueAt(this.config.clock())) return true;
+    if (!early && !pending.dueAt(this.config.clock())) return true;
     const epoch = this.epoch;
     try {
       const config = { ...this.config, endpoint: pending.endpoint, appKey: pending.appKey };
@@ -279,6 +308,7 @@ export class ReportDelivery {
       await markSent(pending, result, false);
       if (this.closed || epoch !== this.epoch) return true;
       this.announce(pending);
+      if (this.network.reachedInPass(pending.endpoint)) this.drainAgain = true;
       if (await this.holds.wake(pending)) this.drainAgain = true;
     } catch (error) {
       if (!(error instanceof UploadException)) throw error;
@@ -287,7 +317,7 @@ export class ReportDelivery {
         await pending.remove();
         return true;
       }
-      await pending.failed({ retryAfter: error.retryAfter, waitsForPlan: error.waitsForPlan });
+      await this.failed(pending, error, early);
       if (error.waitsForPlan) {
         this.holds.planHolds = true;
         held.push(pending);
@@ -347,8 +377,11 @@ export class ReportDelivery {
       (p) => !this.claimed.has(p.name) && (!p.sent || p.keyPending)
     );
     if (waiting.length === 0 || this.closed) return;
-    const next = Math.min(...waiting.map((p) => p.nextAt));
-    const wait = Math.min(Math.max(next - this.config.clock(), MIN_NEXT_MS), MAX_NEXT_MS);
+    const next = Math.min(...waiting.map((p) => p.nextAt)) - this.config.clock();
+    const wait = Math.min(
+      Math.max(Math.min(next, this.network.waitMs ?? next), MIN_NEXT_MS),
+      MAX_NEXT_MS
+    );
     this.timer = this.options.scheduler.set(() => void this.drain(), wait);
   }
 

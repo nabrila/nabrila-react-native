@@ -16,5 +16,5 @@ stdlib=("$lib"/kotlin-stdlib-[0-9]*.jar)
 cp="$classes:$sdk:${stdlib[0]}"
 java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -jvm-target 17 \
   -Xfriend-paths="$classes" -classpath "$cp" -d "$out" src/test/replay-jvm/*.kt \
-  "$src"/{ReplayRecorder,ReplayMotion,ReplayPace,ScrollWatch,ListMark}.kt
+  "$src"/{ReplayRecorder,ReplayTake,ReplayMotion,ReplayPace,ScrollWatch,ListMark}.kt
 java -cp "$out:$cp" com.nabrila.reactnative.FailuresKt

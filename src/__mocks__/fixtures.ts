@@ -35,6 +35,8 @@ export function fakeNative(overrides: Partial<Record<keyof Spec, unknown>> = {})
     startShake: jest.fn(),
     stopShake: jest.fn(),
     takeReplay: jest.fn(async () => ({ ref: '', bytes: 0, metaJson: '{}' })),
+    freezeReplay: jest.fn(async () => ({ ref: '', spanMs: 0 })),
+    packReplay: jest.fn(async () => ({ ref: '', bytes: 0, metaJson: '{}' })),
     setNativeViewMark: jest.fn(),
     replayAnswered: jest.fn(),
     startPerformance: jest.fn(),

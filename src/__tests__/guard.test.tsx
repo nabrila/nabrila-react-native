@@ -182,7 +182,7 @@ describe('an SDK error never reaches the app', () => {
     const runtime = started();
     await settle(); // the deferred start has run
     jest.spyOn(runtime, 'saveEvents').mockRejectedValue(new Error('x'));
-    jest.spyOn(runtime.delivery, 'drain').mockImplementation(boom);
+    jest.spyOn(runtime.delivery, 'wake').mockImplementation(boom);
     expect(() => change?.('background')).not.toThrow();
     expect(() => change?.('active')).not.toThrow();
     await settle();
