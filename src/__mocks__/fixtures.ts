@@ -63,6 +63,7 @@ export function fakeNative(overrides: Partial<Record<keyof Spec, unknown>> = {})
         body: JSON.stringify({ id: 'rep_1', keyCustody: 'device', expiresAt: null }),
       };
     }),
+    onUploadProgress: jest.fn(() => ({ remove: () => undefined })),
     beginBackground: jest.fn(async () => -1),
     endBackground: jest.fn(async () => undefined),
     readStorage: jest.fn(async (name: string) => storage.get(name) ?? null),

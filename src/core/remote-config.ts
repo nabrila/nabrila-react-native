@@ -32,9 +32,13 @@ type Kept = {
   appKey: string;
   sdk: SdkSwitch;
   blockedDevices: string[];
+  /** The link may be shown while the report is still being sent (D57). */
+  linkAtSend: boolean;
   refreshAfterSeconds: number;
   fetchedAt?: string;
 };
+
+const DAY_MS = 86_400_000;
 
 /**
  * Whether `model` (`"manufacturer model"`, lowercase) matches `pattern`, a lowercase glob where `*`
@@ -81,6 +85,19 @@ export class RemoteConfig {
   async saved(): Promise<SdkSwitch> {
     const kept = await this.read();
     return kept !== null && kept.appKey === this.options.upload.appKey ? kept.sdk : SDK_ON;
+  }
+
+  /**
+   * Whether a report's link may be shown while it is still being sent. Only an explicit yes, for
+   * this app key and less than a day old, counts: with anything else the link comes with the
+   * answer, as always. It reads the disk only. Never throws.
+   */
+  async linkAtSend(): Promise<boolean> {
+    const kept = await this.read();
+    if (kept === null || kept.appKey !== this.options.upload.appKey || !kept.linkAtSend)
+      return false;
+    const age = Math.abs(this.options.clock() - Date.parse(kept.fetchedAt ?? ''));
+    return age < Math.min(kept.refreshAfterSeconds * 1000, DAY_MS);
   }
 
   /**
@@ -146,6 +163,7 @@ export class RemoteConfig {
       blockedDevices: Array.isArray(blocked)
         ? blocked.filter((p): p is string => typeof p === 'string')
         : [],
+      linkAtSend: (json as { linkAtSend?: unknown }).linkAtSend === true,
       refreshAfterSeconds:
         typeof refreshAfterSeconds === 'number' && Number.isFinite(refreshAfterSeconds)
           ? Math.trunc(Math.min(Math.max(refreshAfterSeconds, 300), 7 * 86_400))
@@ -165,6 +183,7 @@ export class RemoteConfig {
         blockedDevices: Array.isArray(json.blockedDevices)
           ? json.blockedDevices.filter((p) => typeof p === 'string')
           : [],
+        linkAtSend: json.linkAtSend === true,
         refreshAfterSeconds:
           typeof json.refreshAfterSeconds === 'number' && Number.isFinite(json.refreshAfterSeconds)
             ? Math.trunc(Math.min(Math.max(json.refreshAfterSeconds, 0), 7 * 86_400))

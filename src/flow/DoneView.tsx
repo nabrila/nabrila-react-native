@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   AccessibilityInfo,
+  ActivityIndicator,
   Animated,
   Easing,
   ScrollView,
@@ -18,19 +19,24 @@ import { useEffectOnce } from './use-effect-once.ts';
 type Copy = 'copying' | 'copied' | 'refused' | 'unavailable';
 
 /**
- * The report is on its way: a check that draws itself, the light of the firefly turning on
+ * The report is with Nabrila, or still on its way (`result` is `null`: a spinner where the check
+ * goes, D57): a check that draws itself, the light of the firefly turning on
  * beside it, and one action. The link is copied as the screen opens, so there is nothing to tap
  * to get it; Share hands it to another app. The link itself is never shown (CL-26).
  */
 export function DoneView(props: {
   s: Strings;
-  result: UploadResult;
+  link: string;
+  /** What the server answered; `null` while the report is still being sent. */
+  result: UploadResult | null;
+  /** `link` replaces the one shown while the report was being sent. */
+  changed?: boolean;
   copySecret: ((text: string) => Promise<boolean>) | undefined;
   /** The link was copied or shared: closing no longer loses it. */
   onTaken?: () => void;
   onClose: () => void;
 }) {
-  const { s, result, copySecret } = props;
+  const { s, link, result, copySecret } = props;
   const [copy, setCopy] = useState<Copy>(copySecret ? 'copying' : 'unavailable');
   const [fade] = useState(() => new Animated.Value(0));
 
@@ -38,7 +44,7 @@ export function DoneView(props: {
     if (!copySecret) return;
     let copied = false;
     try {
-      copied = await copySecret(result.link);
+      copied = await copySecret(link);
     } catch {
       // Offered again below; the link can still be shared.
     }
@@ -60,13 +66,19 @@ export function DoneView(props: {
     <ScrollView contentContainerStyle={styles.scroll}>
       <View style={styles.column}>
         <View style={styles.spacer} />
-        <DoneMark />
+        {result ? (
+          <DoneMark />
+        ) : (
+          <View style={[styles.mark, styles.waiting]}>
+            <ActivityIndicator color={colors.accent} size="large" />
+          </View>
+        )}
         <Text
           style={[title, styles.title]}
           accessibilityRole="header"
           accessibilityLiveRegion="polite"
         >
-          {result.held ? s.linkHeld : s.linkReady}
+          {!result ? s.sending : result.held ? s.linkHeld : s.linkReady}
         </Text>
         {copy === 'refused' ? (
           <SecondaryButton label={s.copy} onPress={() => void copyLink()} />
@@ -79,17 +91,18 @@ export function DoneView(props: {
             {s.linkCopiedAuto}
           </Animated.Text>
         )}
+        {!result || props.changed ? (
+          <Text style={styles.lead}>{result ? s.linkChanged : s.linkSending}</Text>
+        ) : null}
         <Text style={[softText, styles.small]}>{s.linkWarning}</Text>
-        {result.keyCustodyFailed && !result.held ? (
+        {result?.keyCustodyFailed && !result.held ? (
           <Text style={[softText, styles.small, styles.custody]}>{s.keyCustodyFailed}</Text>
         ) : null}
         <View style={styles.spacer} />
         <View style={styles.actions}>
           <PrimaryButton
             label={s.share}
-            onPress={() =>
-              void shareLink(result.link).then((shared) => shared && props.onTaken?.())
-            }
+            onPress={() => void shareLink(link).then((shared) => shared && props.onTaken?.())}
           />
           <SecondaryButton label={s.close} onPress={props.onClose} />
         </View>
@@ -205,6 +218,7 @@ const styles = StyleSheet.create({
   custody: { color: colors.textSoft, marginTop: 10 },
   actions: { gap: 4, marginTop: 32 },
   mark: { alignSelf: 'center', width: MARK, height: MARK },
+  waiting: { justifyContent: 'center' },
   disc: {
     position: 'absolute',
     left: 0,

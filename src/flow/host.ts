@@ -18,8 +18,11 @@ export type FlowSession = {
   snapshot: EventsSnapshot;
   /** The report on its way. It holds what was taken, also before there is a screen to close. */
   shipment: Shipment;
-  /** Closes the flow, lets go of what was taken and resolves `Nabrila.open()`. Safe to repeat. */
-  finish: (result: OpenResult) => void;
+  /**
+   * Closes the flow, lets go of what was taken and resolves `Nabrila.open()`, with a promise once
+   * the report that is still being sent ends. Safe to repeat.
+   */
+  finish: (result: OpenResult | Promise<OpenResult>) => void;
 };
 
 export type HostState = {

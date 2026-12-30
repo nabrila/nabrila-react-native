@@ -52,6 +52,11 @@ export type UploadResult = {
    * Missing on servers before this field, and on a report sent again from the outbox.
    */
   held?: boolean;
+  /**
+   * The tester got another link while the report was being sent, and it does not open: this one
+   * replaces it. Only on a report that went out after its flow closed.
+   */
+  linkChanged?: boolean;
 };
 
 /** What every request needs; the platform enters through `transport`. */
@@ -65,6 +70,8 @@ export type UploadConfig = {
   keepKeyOnDevice?: boolean;
   /** The report waited in the outbox and nobody is watching it go: see {@link SAVED_HEADER}. */
   saved?: boolean;
+  /** Hears the open connection take the report: see `UploadRequest.onTook`. */
+  onTook?: (last: boolean) => void;
   clock: Clock;
   log?: (message: string) => void;
 };
@@ -96,6 +103,7 @@ async function send(
       headers,
       idleTimeoutMs: IDLE_TIMEOUT_MS,
       ceilingMs: CEILING_MS,
+      ...(request.onTook && { onTook: request.onTook }),
     });
   } catch {
     throw new UploadException('network');
@@ -177,6 +185,7 @@ export async function uploadReport(
     body: sealed.body,
     totalTimeoutMs: uploadTimeoutMs(byteLength(sealed.body)),
     headers: config.saved ? SAVED_HEADER : {},
+    onTook: config.onTook,
   });
   if (response.status !== 201 && response.status !== 200) {
     throw failureOf(response, new Date(config.clock()));

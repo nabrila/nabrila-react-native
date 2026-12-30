@@ -56,8 +56,13 @@ internal class UploadDeadline(
 internal object HttpUpload {
   private const val CHUNK = 16 * 1024
   private const val MAX_REPLY_BYTES = 64 * 1024
+  private const val TOOK_EVERY_NS = 200_000_000L
 
-  fun send(spec: UploadSpec): UploadReply {
+  /**
+   * [took] hears the open connection take a file body: its first piece, some while it moves, and
+   * its last one.
+   */
+  fun send(spec: UploadSpec, took: (File, last: Boolean) -> Unit = { _, _ -> }): UploadReply {
     val started = System.nanoTime()
     val lastMove = AtomicLong(started)
     val cut = AtomicBoolean(false)
@@ -76,7 +81,7 @@ internal object HttpUpload {
     }, tick, tick, TimeUnit.MILLISECONDS)
     try {
       val body = spec.body
-      if (body != null) write(conn, body) { lastMove.set(System.nanoTime()) }
+      if (body != null) write(conn, body, took) { lastMove.set(System.nanoTime()) }
       val status = try {
         conn.responseCode
       } catch (e: HttpRetryException) {
@@ -108,7 +113,12 @@ internal object HttpUpload {
     return conn
   }
 
-  private fun write(conn: HttpURLConnection, body: UploadBody, moved: () -> Unit) {
+  private fun write(
+    conn: HttpURLConnection,
+    body: UploadBody,
+    took: (File, last: Boolean) -> Unit,
+    moved: () -> Unit,
+  ) {
     val length = when (body) {
       is UploadBody.FromFile -> body.file.also {
         if (!it.isFile) throw NativeFailure(NativeFailure.IO, "no such outbox file: ${it.name}")
@@ -125,12 +135,20 @@ internal object HttpUpload {
         }
         is UploadBody.FromFile -> FileInputStream(body.file).use { input ->
           val buffer = ByteArray(CHUNK)
+          var told: Long? = null
           while (true) {
             val n = input.read(buffer)
             if (n < 0) break
             out.write(buffer, 0, n)
             moved()
+            val now = System.nanoTime()
+            if (told == null || now - told >= TOOK_EVERY_NS) {
+              told = now
+              took(body.file, false)
+            }
           }
+          out.flush()
+          took(body.file, true)
         }
       }
     }

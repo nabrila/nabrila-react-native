@@ -10,7 +10,7 @@
  * A port of `delivery.dart`. Time, sleeping, timers, storage and the network enter by constructor.
  */
 
-import { buildShareLink } from './link.ts';
+import { buildEarlyLink, buildShareLink, type EarlyLink } from './link.ts';
 import type { ReportOutbox } from './outbox.ts';
 import type { PendingReport } from './pending-report.ts';
 import type {
@@ -24,6 +24,7 @@ import type {
 import { markSent, quietly, sendWithQuickRetries } from './delivery-support.ts';
 import { NetworkWake } from './network-wake.ts';
 import { PlanHolds } from './plan-holds.ts';
+import { UploadGoing } from './upload-going.ts';
 import {
   askForRoom,
   storeKey,
@@ -50,6 +51,11 @@ export type DeliveryOptions = {
   random?: RandomUnit;
   /** Told about every report the server made, with the key that opens it. */
   onSent?: (result: UploadResult, key: Uint8Array, endpoint: string, appKey: string) => void;
+  /**
+   * Whether the server lets a link be shown before its report arrives (`RemoteConfig.linkAtSend`).
+   * Missing means no.
+   */
+  linkAtSend?: () => Promise<boolean>;
   /** The links of reports that went out after the tester closed the flow and nobody has seen yet. */
   onDelivered?: (results: readonly UploadResult[]) => void;
 };
@@ -64,6 +70,12 @@ export class ReportDelivery {
   private readonly claimed = new Set<string>();
   /** Claimed reports invalidated by `discardAll`: deleted on release instead of drained. */
   private readonly discardedClaimed = new Set<string>();
+  /**
+   * Reports being sent while the tester watches, and those of them whose flow closed meanwhile:
+   * they go to the drain only when the upload ends, or the same report would go up twice.
+   */
+  private readonly sending = new Set<string>();
+  private readonly released = new Set<string>();
   private readonly holds: PlanHolds;
   private readonly network: NetworkWake;
   private running: Promise<void> | null = null;
@@ -142,12 +154,60 @@ export class ReportDelivery {
   /**
    * Sends a kept report while the tester watches. A failure that may pass leaves it on disk for the
    * drain; a refusal deletes it.
+   *
+   * `onEarlyLink` gets the link before the report arrives (D57), at most once per call: only when
+   * the server allows it (`linkAtSend`), the seal said the report's `id`, no plan holds this
+   * phone's reports, and the upload is really on its way (`UploadGoing`). Otherwise the link comes
+   * with the outcome, as always.
    */
-  deliver(pending: PendingReport): Promise<DeliveryOutcome> {
-    return this.inBackground(() => this.deliverNow(pending));
+  async deliver(
+    pending: PendingReport,
+    onEarlyLink?: (early: EarlyLink) => void
+  ): Promise<DeliveryOutcome> {
+    const going = onEarlyLink ? this.earlyLink(pending, onEarlyLink) : null;
+    this.sending.add(pending.name);
+    try {
+      return await this.inBackground(() => this.deliverNow(pending, going));
+    } finally {
+      going?.stop();
+      this.sending.delete(pending.name);
+      if (this.released.delete(pending.name)) this.release(pending);
+    }
   }
 
-  private async deliverNow(pending: PendingReport): Promise<DeliveryOutcome> {
+  /**
+   * Gets the early link of `pending` ready beside its upload, which does not wait for it. `null`
+   * when there is nothing to show before the answer.
+   */
+  private earlyLink(pending: PendingReport, show: (early: EarlyLink) => void): UploadGoing | null {
+    const { linkAtSend, scheduler } = this.options;
+    const { reportId: id, key, endpoint: origin, createdAt: sealedAt } = pending;
+    if (!linkAtSend || id === null || this.holds.planHolds) return null;
+    const epoch = this.epoch;
+    const allowed = linkAtSend().catch(() => false);
+    const gone = () =>
+      epoch !== this.epoch || !this.sending.has(pending.name) || this.released.has(pending.name);
+    const showNow = async () => {
+      if (!(await allowed) || gone() || this.holds.planHolds) return;
+      const before = pending.earlyId;
+      try {
+        // On disk first: after a restart nobody is told of a link they have.
+        await pending.keepEarlyId(id);
+      } catch {
+        pending.earlyId = before;
+        return;
+      }
+      // Closed in between: they never saw it.
+      if (gone()) return quietly(() => pending.keepEarlyId(before));
+      show(buildEarlyLink({ id, key, origin, sealedAt }));
+    };
+    return new UploadGoing(scheduler, () => void showNow());
+  }
+
+  private async deliverNow(
+    pending: PendingReport,
+    going: UploadGoing | null
+  ): Promise<DeliveryOutcome> {
     if (this.discardedClaimed.delete(pending.name)) {
       await quietly(() => pending.remove());
       return { kind: 'failed', failure: 'network', saved: false };
@@ -158,7 +218,8 @@ export class ReportDelivery {
         this.config,
         pending,
         this.options.sleep,
-        this.options.random
+        this.options.random,
+        going
       );
       if (epoch !== this.epoch) {
         this.discardedClaimed.delete(pending.name);
@@ -166,8 +227,10 @@ export class ReportDelivery {
         return { kind: 'sent', result };
       }
       this.options.onSent?.(result, pending.key, pending.endpoint, pending.appKey);
-      // The tester sees the link now; only a key still to store keeps it.
-      await quietly(() => markSent(pending, result, true));
+      // The tester sees the link now; only a key still to store keeps it. One who closed the flow
+      // meanwhile sees it only if they already have it.
+      const shown = !this.released.has(pending.name) || pending.alreadyHas(result);
+      await quietly(() => markSent(pending, result, shown));
       await quietly(() => this.holds.wake(pending));
       if (this.network.reachedWatched(pending.endpoint)) this.drainIfIdle();
       return { kind: 'sent', result };
@@ -203,9 +266,20 @@ export class ReportDelivery {
     return pending.failed({ retryAfter, waitsForPlan, network, early });
   }
 
-  /** The capture flow closed: its report, if still waiting, now belongs to the drain. */
-  release(pending: PendingReport | null): void {
-    if (!pending || !this.claimed.delete(pending.name)) return;
+  /**
+   * The capture flow closed: its report, if still waiting, now belongs to the drain, once the
+   * upload that is running ends. With `linkTaken` false the tester left without the early link:
+   * they are told when the report is out.
+   */
+  release(pending: PendingReport | null, options: { linkTaken?: boolean } = {}): void {
+    if (!pending) return;
+    if (options.linkTaken === false && pending.earlyId !== null)
+      void quietly(() => pending.keepEarlyId(null));
+    if (this.sending.has(pending.name)) {
+      this.released.add(pending.name);
+      return;
+    }
+    if (!this.claimed.delete(pending.name)) return;
     if (this.discardedClaimed.delete(pending.name)) {
       void quietly(() => pending.remove());
       return;
@@ -318,9 +392,9 @@ export class ReportDelivery {
       const result = await uploadReport(config, pending.sealed());
       if (epoch !== this.epoch) return true;
       this.options.onSent?.(result, pending.key, pending.endpoint, pending.appKey);
-      await markSent(pending, result, false);
+      await markSent(pending, result, pending.alreadyHas(result));
       if (this.closed || epoch !== this.epoch) return true;
-      this.announce(pending);
+      if (!pending.shown) this.announce(pending);
       if (this.network.reachedInPass(pending.endpoint)) this.drainAgain = true;
       if (await this.holds.wake(pending)) this.drainAgain = true;
     } catch (error) {
@@ -356,6 +430,7 @@ export class ReportDelivery {
         held: pending.held,
         keyCustodyFailed: pending.keyPending,
         keyToken: null,
+        ...(pending.earlyId !== null && pending.earlyId !== id && { linkChanged: true }),
       },
     ]);
   }

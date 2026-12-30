@@ -41,6 +41,11 @@ final class SealingTests: XCTestCase {
     plain.prefix(4).reduce(0) { $0 << 8 | Int($1) }
   }
 
+  /// The same vector as the server, the Flutter SDK and the TypeScript tests.
+  func testTheIdIsTheOneTheServerWorksOutFromTheSameBytes() {
+    XCTAssertEqual(reportIdOf(Data((0..<256).map { UInt8($0) })), "QK_y6dLYki5Hr9RkjmlnSQ")
+  }
+
   func testSealsTheScreenshotAndTheReplayFromTheirRefsIntoTheOutbox() throws {
     let png = Data([0x89, 0x50, 0x4e, 0x47, 5, 6])
     let mp4 = Data((0..<40).map { UInt8($0 + 3) })
@@ -52,6 +57,7 @@ final class SealingTests: XCTestCase {
     XCTAssertEqual(outbox.list(), ["r1.nbr"])
     let envelope = try XCTUnwrap(outbox.read("r1.nbr"))
     XCTAssertEqual(envelope.count, result.envelopeBytes)
+    XCTAssertEqual(reportIdOf(envelope), result.reportId)
     XCTAssertFalse(result.key.contains("=") || result.key.contains("+") || result.key.contains("/"))
     XCTAssertEqual([UInt8](envelope.prefix(6)), [0x4e, 0x42, 0x52, 0x31, 1, 1])
 
@@ -61,6 +67,35 @@ final class SealingTests: XCTestCase {
     XCTAssertEqual([UInt8](gzip.prefix(2)), [0x1f, 0x8b], "the manifest is gzip")
     XCTAssertEqual(plain.subdata(in: (4 + length)..<(4 + length + png.count)), png)
     XCTAssertEqual(plain.suffix(from: 4 + length + png.count), mp4)
+  }
+
+  func testALighterJpegTravelsInsteadOfThePngUntilItIsReleased() throws {
+    let ref = try attach("shot", "png", Data([1, 2, 3]))
+    // A copy of the folder's value sees it too: the capture and the seal hold one each.
+    let other: Attachments = attachments
+    other.send(Data([9]), insteadOf: ref)
+    let result = try sealToOutbox(
+      attachments: attachments, outbox: outbox, name: "a", manifestJson: "{}", pngRef: ref, replayRef: "")
+    let plain = try open(XCTUnwrap(outbox.read("a.nbr")), result.key)
+    XCTAssertEqual(plain.suffix(from: 4 + jsonLength(plain)), Data([9]))
+    // What the person sees and draws on.
+    XCTAssertEqual(try attachments.read(ref), Data([1, 2, 3]))
+    try attachments.release(ref)
+    XCTAssertThrowsError(try attachments.readShot(ref))
+  }
+
+  func testWhatIsDrawnOnAPngStaysAPng() throws {
+    let bare = try attach("shot", "png", Data([1]))
+    XCTAssertFalse(attachments.holdsPng)
+    attachments.send(Data([9]), insteadOf: bare)
+    XCTAssertFalse(attachments.holdsPng)
+    try attachments.release(bare)
+    let text = try attach("shot", "png", Data([2]))
+    attachments.send(nil, insteadOf: text)
+    XCTAssertTrue(attachments.holdsPng)
+    XCTAssertEqual(try attachments.readShot(text), Data([2]))
+    try attachments.release(text)
+    XCTAssertFalse(attachments.holdsPng)
   }
 
   func testAReportWithoutAttachmentsIsJustTheJson() throws {

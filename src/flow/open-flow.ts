@@ -69,6 +69,8 @@ export async function openFlow(runtime: NabrilaRuntime): Promise<OpenResult> {
           shipment.dispose();
           runtime.paused = false;
           flowHost.close();
+          // The report may still be going out: another one can be opened meanwhile.
+          runtime.inFlight = null;
           resolve(result);
         },
       });
@@ -88,9 +90,12 @@ export async function openFlow(runtime: NabrilaRuntime): Promise<OpenResult> {
 
 /** One flow at a time: a second request (a tap, a shake) shares the one that is running. */
 export function requestOpen(runtime: NabrilaRuntime): Promise<OpenResult> {
-  runtime.inFlight ??= guardAsync<OpenResult>(() => openFlow(runtime), INTERNAL).finally(() => {
-    runtime.inFlight = null;
-  });
+  if (runtime.inFlight === null) {
+    const opened = guardAsync<OpenResult>(() => openFlow(runtime), INTERNAL).finally(() => {
+      if (runtime.inFlight === opened) runtime.inFlight = null;
+    });
+    runtime.inFlight = opened;
+  }
   return runtime.inFlight as Promise<OpenResult>;
 }
 

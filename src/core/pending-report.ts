@@ -28,6 +28,7 @@ export type PendingFields = {
   endpoint: string;
   createdAt: number;
   nextAt: number;
+  reportId?: string;
 };
 
 /** One report in the {@link ReportOutbox}. Times are epoch milliseconds. */
@@ -37,6 +38,8 @@ export class PendingReport {
   readonly appKey: string;
   readonly endpoint: string;
   readonly createdAt: number;
+  /** The `id` its bytes give, when the seal said it. Not kept on disk: only its own send uses it. */
+  readonly reportId: string | null;
   /** Failed attempts so far. */
   attempts = 0;
   /** Earliest time of the next automatic attempt. */
@@ -52,6 +55,11 @@ export class PendingReport {
   keyToken: string | null = null;
   /** The tester already saw the link. */
   shown = false;
+  /**
+   * The `id` of the link the tester already has, given while the report was still being sent
+   * (D57). `null` when they have none.
+   */
+  earlyId: string | null = null;
   /** The team's plan refused it: it waits for the plan instead of backing off. */
   waitsForPlan = false;
   /**
@@ -73,6 +81,7 @@ export class PendingReport {
     this.endpoint = fields.endpoint;
     this.createdAt = fields.createdAt;
     this.nextAt = fields.nextAt;
+    this.reportId = fields.reportId ?? null;
   }
 
   get sent(): boolean {
@@ -82,6 +91,20 @@ export class PendingReport {
   /** Nothing left to do: the link was seen and the key, if needed, stored. */
   get settled(): boolean {
     return this.sent && this.shown && !this.keyPending;
+  }
+
+  /**
+   * Whether the link the tester already has opens the report the server made: there is nothing new
+   * to show them.
+   */
+  alreadyHas(result: { id: string; held?: boolean }): boolean {
+    return this.earlyId === result.id && result.held !== true;
+  }
+
+  /** Writes down which link the tester has; throws when the disk refuses. */
+  keepEarlyId(id: string | null): Promise<void> {
+    this.earlyId = id;
+    return this.save();
   }
 
   /** The report as it was sealed: the envelope file in the outbox and its key. */
@@ -214,6 +237,7 @@ export class PendingReport {
         this.sentId = latest.sentId;
         this.expiresAt = latest.expiresAt;
         this.shown = latest.shown;
+        this.earlyId = latest.earlyId;
         this.keyPending = latest.keyPending;
         this.keyStoredOnServer = latest.keyStoredOnServer;
         this.held = latest.held;
@@ -260,6 +284,7 @@ export class PendingReport {
         nextAt: new Date(this.nextAt).toISOString(),
         sentId: this.sentId,
         expiresAt: this.expiresAt,
+        ...(this.earlyId !== null && { earlyId: this.earlyId }),
         keyPending: this.keyPending,
         ...(this.keyStoredOnServer && { keyStoredOnServer: true }),
         ...(this.held && { held: true }),
@@ -314,6 +339,7 @@ export class PendingReport {
       report.held = json.held === true;
       report.keyToken = typeof json.keyToken === 'string' ? json.keyToken : null;
       report.shown = json.shown === true;
+      report.earlyId = typeof json.earlyId === 'string' ? json.earlyId : null;
       report.waitsForPlan = json.waitsForPlan === true;
       report.waitsForNetwork = json.waitsForNetwork === true;
       if (json.askedUntil != null) {

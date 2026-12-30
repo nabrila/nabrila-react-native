@@ -275,7 +275,10 @@ public final class NabrilaNative: NSObject {
       let sealed = try Nabrila_sealToOutbox(
         attachments: self.attachments, outbox: outbox, name: name, manifestJson: manifestJson,
         pngRef: pngRef, replayRef: replayRef)
-      return ["key": sealed.key, "envelopeBytes": Double(sealed.envelopeBytes)] as [String: Any]
+      return [
+        "key": sealed.key, "envelopeBytes": Double(sealed.envelopeBytes),
+        "reportId": sealed.reportId,
+      ] as [String: Any]
     }
   }
 
@@ -306,10 +309,11 @@ public final class NabrilaNative: NSObject {
     work(done, "io") { _ = try self.requireOutbox().delete(file) }
   }
 
+  /// `progress` hears the open connection take `bodyFile`, with `true` once it took all of it.
   @objc public func upload(
     _ method: String, url: String, headers: [[String: String]], bodyFile: String,
     bodyBase64: String, idleMs: Double, totalMs: Double, ceilingMs: Double,
-    done: @escaping NabrilaDone
+    progress: @escaping (Bool) -> Void, done: @escaping NabrilaDone
   ) {
     let spec: UploadSpec
     do {
@@ -331,7 +335,7 @@ public final class NabrilaNative: NSObject {
     } catch {
       return fail(done, error, "io")
     }
-    HttpUpload.send(spec) { result in
+    HttpUpload.send(spec, took: bodyFile.isEmpty ? nil : progress) { result in
       switch result {
       case .success(let reply):
         done(

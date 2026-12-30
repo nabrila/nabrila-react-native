@@ -25,6 +25,7 @@ import { MarkStep } from './MarkStep.tsx';
 import { linkOf } from './MyReports.tsx';
 import { DoneView } from './DoneView.tsx';
 import { FailedView, SendingView } from './ResultViews.tsx';
+import type { ShipmentOutcome } from './shipment.ts';
 import { colors } from './style.ts';
 import { replaySeconds } from './summary.ts';
 import { useEffectOnce } from './use-effect-once.ts';
@@ -53,7 +54,10 @@ export function ReportFlow({ session }: { session: FlowSession }) {
   const [burning, setBurning] = useState(false);
   const [result, setResult] = useState<UploadResult | null>(null);
   const [failed, setFailed] = useState<Failed | null>(null);
-  const outcome = useRef<OpenResult>({ kind: 'cancelled' });
+  /** The link is on screen while the report is still being sent (D57). */
+  const [early, setEarly] = useState(false);
+  /** What `open()` resolves to: how the send ends, when the flow closes before it does. */
+  const outcome = useRef<OpenResult | Promise<OpenResult>>({ kind: 'cancelled' });
   const burnReady = useRef<(() => void) | null>(null);
   const burnFail = useRef<(() => void) | null>(null);
   const onBurnReady = useCallback(() => burnReady.current?.(), []);
@@ -100,13 +104,12 @@ export function ReportFlow({ session }: { session: FlowSession }) {
     };
   });
 
-  const linkTaken = useRef(false);
   /** Not null while asking about a link nobody took: whether the phone kept it. */
   const [leaving, setLeaving] = useState<{ kept: boolean } | null>(null);
   const closeDone = async () => {
-    if (linkTaken.current) return close();
+    if (shipment.linkTaken) return close();
     const sent = await runtime.sent.list().catch(() => []);
-    if (linkTaken.current) return close();
+    if (shipment.linkTaken) return close();
     setLeaving({ kept: sent.some((report) => linkOf(report) === result?.link) });
   };
 
@@ -115,7 +118,7 @@ export function ReportFlow({ session }: { session: FlowSession }) {
   const back = () => {
     if (asking) return setAsking(false);
     if (leaving) return setLeaving(null);
-    if (phase === 'sending') return;
+    if (phase === 'sending') return early ? close() : undefined;
     if (phase === 'done') return void closeDone();
     if (phase !== 'editing') return close();
     if (step === 1) return setStep(0);
@@ -156,12 +159,20 @@ export function ReportFlow({ session }: { session: FlowSession }) {
   const send = async () => {
     if (sending.current || phase === 'sending') return;
     sending.current = true;
+    setEarly(false);
     setPhase('sending');
     try {
-      const sent = await shipment.send(
+      const running: Promise<ShipmentOutcome> = shipment.send(
         { note, kind, element: pointed ? { ...pointed } : null },
-        annotations.length > 0 && session.imageUri ? burn : null
+        annotations.length > 0 && session.imageUri ? burn : null,
+        () => {
+          outcome.current = running.then((end) =>
+            end.kind === 'drawingLost' ? { kind: 'cancelled' } : end
+          );
+          setEarly(true);
+        }
       );
+      const sent = await running;
       if (sent.kind === 'sent') {
         outcome.current = sent;
         setResult(sent.result);
@@ -185,6 +196,16 @@ export function ReportFlow({ session }: { session: FlowSession }) {
     setFailed(null);
     setPhase('editing');
   };
+
+  /** The link on screen: the early one stays while it is the right one. */
+  const done = phase === 'done' ? result : null;
+  const changed = shipment.isChanged(done?.id);
+  const link =
+    done !== null || (phase === 'sending' && early)
+      ? changed
+        ? done?.link
+        : (shipment.early?.link ?? done?.link)
+      : undefined;
 
   const point = (spot: Point) => setPointed(locate(spot, session.snapshot.events));
 
@@ -239,20 +260,25 @@ export function ReportFlow({ session }: { session: FlowSession }) {
             onSend={() => void send()}
           />
         ) : null}
-        {phase === 'sending' ? <SendingView s={s} /> : null}
-        {phase === 'done' && result ? (
+        {phase === 'sending' && !early ? <SendingView s={s} /> : null}
+        {link !== undefined ? (
+          // One screen, which changes when the report arrives; another link starts it over.
           <DoneView
+            key={link}
             s={s}
-            result={result}
+            link={link}
+            result={done}
+            changed={changed}
             copySecret={runtime.deps.flow?.copySecret}
-            onTaken={() => (linkTaken.current = true)}
-            onClose={() => void closeDone()}
+            onTaken={shipment.took}
+            onClose={done ? () => void closeDone() : close}
           />
         ) : null}
         {phase === 'failed' && failed ? (
           <FailedView
             s={s}
             {...failed}
+            hasLink={shipment.early !== null && shipment.linkTaken}
             onRetry={() => void send()}
             onEditAgain={editAgain}
             onClose={close}

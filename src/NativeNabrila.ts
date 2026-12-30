@@ -57,6 +57,14 @@ export type NativeSealResult = {
   /** The new key in base64url. */
   key: string;
   envelopeBytes: number;
+  /** The `id` the server gives this envelope (`reportIdOf`). An older native build does not say it. */
+  reportId?: string;
+};
+
+/** The open connection took a piece of `file`, an outbox file; `last` with the last one. */
+export type NativeUploadProgress = {
+  file: string;
+  last: boolean;
 };
 
 export type NativeHeader = {
@@ -173,6 +181,11 @@ export interface Spec extends TurboModule {
   removeOutboxFile(file: string): Promise<void>;
 
   upload(request: NativeUploadRequest): Promise<NativeUploadResponse>;
+  /**
+   * Fires as an outbox file goes out: with its first piece, a few times a second while it moves
+   * and with its last one. Never before the connection is open. An older native build lacks it.
+   */
+  readonly onUploadProgress: CodegenTypes.EventEmitter<NativeUploadProgress>;
 
   /** `-1` when the system grants no extra time. */
   beginBackground(): Promise<number>;

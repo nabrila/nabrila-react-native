@@ -1,7 +1,7 @@
 /** The framework-agnostic core of the Nabrila JavaScript SDKs. Only what a platform layer needs. */
 
 export { clip } from './clip.ts';
-export { DEFAULT_ENDPOINT, buildShareLink } from './link.ts';
+export { DEFAULT_ENDPOINT, buildShareLink, type EarlyLink } from './link.ts';
 export {
   REDACTED,
   isSensitiveName,

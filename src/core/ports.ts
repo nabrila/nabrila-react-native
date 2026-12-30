@@ -109,6 +109,12 @@ export type SealResult = {
   key: string;
   /** Size of the envelope written. */
   envelopeBytes: number;
+  /**
+   * The `id` the server gives these bytes: the first 16 bytes of their SHA-256, in base64url
+   * (architecture.md, section 3.3). Without it (an older native build, a browser) the link comes
+   * with the answer of the upload.
+   */
+  reportId?: string;
 };
 
 /**
@@ -135,6 +141,11 @@ export type UploadRequest = {
   totalTimeoutMs: number;
   /** Cut whatever is still going after this long. */
   ceilingMs: number;
+  /**
+   * Told when the open connection takes a piece of a file body, `last` with the last one; not
+   * for every piece. A platform that cannot tell never calls it.
+   */
+  onTook?: (last: boolean) => void;
 };
 
 export type UploadResponse = {

@@ -172,6 +172,34 @@ class HttpUploadTest {
   }
 
   @Test
+  fun anOpenConnectionSaysWhenItTookAllOfTheFile() {
+    reply(201, "{}")
+    val file = File(root, "a.nbr").also { it.writeBytes(ByteArray(300_000)) }
+    val took = mutableListOf<Boolean>()
+    HttpUpload.send(spec("/reports", UploadBody.FromFile(file))) { of, last ->
+      assertEquals(file, of)
+      took += last
+    }
+    assertEquals(false, took.first())
+    assertEquals(listOf(true), took.filter { it })
+    assertEquals(true, took.last())
+  }
+
+  @Test
+  fun aHandshakeThatNeverEndsTakesNothing() {
+    val file = File(root, "a.nbr").also { it.writeBytes(ByteArray(300_000)) }
+    val took = mutableListOf<Boolean>()
+    // The server reads the hello as a request that never ends, and says nothing.
+    val quiet = UploadSpec("POST", "https://127.0.0.1:$port/", emptyList(), UploadBody.FromFile(file), 600, 1_000, 5_000)
+    try {
+      HttpUpload.send(quiet) { _, last -> took += last }
+      fail("expected NativeFailure")
+    } catch (_: NativeFailure) {
+    }
+    assertEquals(emptyList<Boolean>(), took)
+  }
+
+  @Test
   fun aMissingBodyFileIsAnIoFailure() {
     try {
       HttpUpload.send(spec("/x", UploadBody.FromFile(File(root, "gone.nbr"))))

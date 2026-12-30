@@ -20,19 +20,26 @@ export function FailedView(props: {
   failure: UploadFailure;
   saved: boolean;
   drawingLost: boolean;
+  /** They took the link while the report was being sent. */
+  hasLink?: boolean;
   onRetry: () => void;
   onEditAgain: () => void;
   onClose: () => void;
 }) {
-  const { s, failure, saved, drawingLost } = props;
+  const { s, failure, saved, drawingLost, hasLink } = props;
+  const later = hasLink
+    ? saved
+      ? s.linkOpensLater
+      : s.linkWontOpen
+    : saved && !isHeldByPlan(failure)
+      ? s.savedForLater
+      : null;
   return (
     <ScrollView contentContainerStyle={styles.scroll}>
       <Text style={[title, styles.centered]} accessibilityRole="alert">
         {drawingLost ? s.errDrawing : failureText(s, failure, saved)}
       </Text>
-      {saved && !isHeldByPlan(failure) ? (
-        <Text style={[softText, styles.small, styles.centered]}>{s.savedForLater}</Text>
-      ) : null}
+      {later ? <Text style={[softText, styles.small, styles.centered]}>{later}</Text> : null}
       {canRetry(failure, drawingLost) ? (
         <PrimaryButton label={s.retry} onPress={props.onRetry} />
       ) : null}

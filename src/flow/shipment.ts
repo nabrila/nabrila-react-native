@@ -1,4 +1,10 @@
-import type { DeliveryOutcome, FrozenReplay, PendingReport, Screenshot } from '../core/index.ts';
+import type {
+  DeliveryOutcome,
+  EarlyLink,
+  FrozenReplay,
+  PendingReport,
+  Screenshot,
+} from '../core/index.ts';
 import { failureOf, sealCaptured, type EventsSnapshot, type ReportInput } from '../report.ts';
 import type { NabrilaRuntime } from '../runtime.ts';
 
@@ -15,6 +21,13 @@ export class Shipment {
   private burned: Screenshot | null = null;
   private sending: Promise<unknown> = Promise.resolve();
   private disposed = false;
+  /** The person copied or shared the link they have: nobody has to tell them of it later. */
+  linkTaken = false;
+  took = (): void => {
+    this.linkTaken = true;
+  };
+  /** The link shown while the report was still being sent, if it was (D57). */
+  early: EarlyLink | null = null;
 
   constructor(
     private readonly runtime: NabrilaRuntime,
@@ -27,16 +40,22 @@ export class Shipment {
    * Seals (once), saves, sends. `burn` takes the screen again with the drawings on it; it is
    * `null` when there are none and the screenshot goes as captured. The report is never sent
    * without the drawings the person made: a block they put over something private must not be missing.
+   * `onEarlyLink` is told when `early` is there, with the report still being sent.
    */
-  send(input: ReportInput, burn: (() => Promise<Screenshot>) | null): Promise<ShipmentOutcome> {
-    const sending = this.sendNow(input, burn);
+  send(
+    input: ReportInput,
+    burn: (() => Promise<Screenshot>) | null,
+    onEarlyLink?: () => void
+  ): Promise<ShipmentOutcome> {
+    const sending = this.sendNow(input, burn, onEarlyLink);
     this.sending = sending;
     return sending;
   }
 
   private async sendNow(
     input: ReportInput,
-    burn: (() => Promise<Screenshot>) | null
+    burn: (() => Promise<Screenshot>) | null,
+    onEarlyLink?: () => void
   ): Promise<ShipmentOutcome> {
     try {
       if (this.pending === null) {
@@ -52,13 +71,23 @@ export class Shipment {
         }
         this.pending = await this.seal(input);
       }
-      const outcome = await this.runtime.delivery.deliver(this.pending);
+      const outcome = await this.runtime.delivery.deliver(
+        this.pending,
+        this.disposed
+          ? undefined
+          : (early) => {
+              this.early = early;
+              onEarlyLink?.();
+            }
+      );
       if (outcome.kind === 'failed' && !outcome.saved) {
         // Permanent refusal already removed the envelope from disk: clear so a retry reseals.
         const old = this.pending;
         this.pending = null;
         this.runtime.delivery.release(old);
       }
+      // The link they took does not open.
+      if (outcome.kind === 'sent' && this.isChanged(outcome.result.id)) this.linkTaken = false;
       return outcome;
     } catch (error) {
       const failure = failureOf(error);
@@ -67,6 +96,11 @@ export class Shipment {
         ? failure
         : { kind: 'failed', failure: 'server', saved: this.pending !== null };
     }
+  }
+
+  /** Whether the link shown while the report was being sent is not the one it got. */
+  isChanged(id: string | undefined): boolean {
+    return id !== undefined && this.early !== null && this.early.id !== id;
   }
 
   /**
@@ -91,6 +125,8 @@ export class Shipment {
   reset(): void {
     this.drop(this.burned);
     this.burned = null;
+    this.linkTaken = false;
+    this.early = null;
     const old = this.pending;
     this.pending = null;
     if (old) {
@@ -108,8 +144,11 @@ export class Shipment {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    const { delivery } = this.runtime;
+    // Now, for the delivery to know that nobody sees how the running upload ends.
+    delivery.release(this.pending, { linkTaken: this.linkTaken });
     void this.sending.then(() => {
-      this.runtime.delivery.release(this.pending);
+      delivery.release(this.pending);
       for (const attachment of [this.png, this.burned, this.replay]) this.drop(attachment);
     });
   }

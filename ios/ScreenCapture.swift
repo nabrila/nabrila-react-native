@@ -1,6 +1,6 @@
 import UIKit
 
-/// A screenshot written to the attachments folder.
+/// A screenshot written to the attachments folder. `bytes` is what travels of it.
 struct CapturedScreen {
   let ref: String
   let bytes: Int
@@ -94,7 +94,9 @@ enum ScreenCapture {
       try? FileManager.default.removeItem(at: made.url)
       throw error
     }
-    return CapturedScreen(ref: made.ref, bytes: png.count, width: cg.width, height: cg.height)
+    let jpeg = attachments.holdsPng ? nil : ScreenshotJpeg.insteadOf(pngBytes: png.count, image: cg)
+    attachments.send(jpeg, insteadOf: made.ref)
+    return CapturedScreen(ref: made.ref, bytes: jpeg?.count ?? png.count, width: cg.width, height: cg.height)
   }
 
   /// Whether a screen is coming or going in what a picture would show.

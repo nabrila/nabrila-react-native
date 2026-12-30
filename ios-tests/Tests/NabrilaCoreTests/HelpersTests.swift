@@ -116,8 +116,10 @@ final class HelpersTests: XCTestCase {
     }
     let second = try attachments.create(kind: "shot", ext: "png")
     try Data([1]).write(to: second.url)
+    attachments.send(Data([2]), insteadOf: second.ref)
     attachments.deleteAll()
     XCTAssertFalse(FileManager.default.fileExists(atPath: second.url.path))
+    XCTAssertThrowsError(try attachments.readShot(second.ref))
   }
 
   func testCaptureScaleKeepsTheScreenScaleAndNeverEnlarges() {

@@ -25,7 +25,9 @@ export function DeliveredBanner({ runtime }: { runtime: NabrilaRuntime }) {
   const seen = (dismiss = false) => void runtime.delivery.seen(result, { dismiss });
   return (
     <View nativeID={BANNER_ID} style={styles.banner} accessibilityLiveRegion="polite">
-      <Text style={styles.text}>{result.held ? s.linkHeld : s.deliveredLater}</Text>
+      <Text style={styles.text}>
+        {result.held ? s.linkHeld : result.linkChanged ? s.linkChanged : s.deliveredLater}
+      </Text>
       {copySecret ? (
         <Action
           glyph="⧉"

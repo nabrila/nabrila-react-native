@@ -32,7 +32,27 @@ enum HttpUpload {
   private static let maxReplyBytes = 64 * 1024
 
   /// Never follows a redirect: the API does not redirect, and a redirect would leak the app key.
-  private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+  /// It also hears the open connection take the body, and tells `took`: the first piece, some while
+  /// it moves, and the last one.
+  private final class Watcher: NSObject, URLSessionTaskDelegate {
+    private static let tookEvery: UInt64 = 200_000_000
+    private let took: ((Bool) -> Void)?
+    private var told: UInt64?
+
+    init(took: ((Bool) -> Void)?) { self.took = took }
+
+    func urlSession(
+      _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+      totalBytesSent: Int64, totalBytesExpectedToSend: Int64
+    ) {
+      guard let took else { return }
+      let last = totalBytesSent >= totalBytesExpectedToSend
+      let now = DispatchTime.now().uptimeNanoseconds
+      if !last, let told, now - told < Self.tookEvery { return }
+      told = now
+      took(last)
+    }
+
     func urlSession(
       _ session: URLSession, task: URLSessionTask,
       willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
@@ -42,14 +62,18 @@ enum HttpUpload {
     }
   }
 
-  static func send(_ spec: UploadSpec, done: @escaping (Result<UploadReply, NativeFailure>) -> Void) {
+  /// `took` hears the open connection take a file body, with `true` once it took all of it.
+  static func send(
+    _ spec: UploadSpec, took: ((Bool) -> Void)? = nil,
+    done: @escaping (Result<UploadReply, NativeFailure>) -> Void
+  ) {
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = max(spec.idleMs, 1) / 1000
     config.timeoutIntervalForResource = max(spec.ceilingMs, 1) / 1000
     config.waitsForConnectivity = false
     config.httpCookieStorage = nil
     config.urlCache = nil
-    let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+    let session = URLSession(configuration: config, delegate: Watcher(took: took), delegateQueue: nil)
 
     var request = URLRequest(url: spec.url)
     request.httpMethod = spec.method

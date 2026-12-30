@@ -1,5 +1,6 @@
 import type { PendingReport } from './pending-report.ts';
 import type { RandomUnit, Sleep } from './ports.ts';
+import type { UploadGoing } from './upload-going.ts';
 import { uploadReport, UploadException, type UploadConfig, type UploadResult } from './uploader.ts';
 
 /**
@@ -14,19 +15,25 @@ export function withJitter(ms: number, random: RandomUnit): number {
   return Math.round(ms * (0.8 + 0.4 * random()));
 }
 
-/** Sends `pending` to its own app and server, trying again at once after a fast network failure. */
+/**
+ * Sends `pending` to its own app and server, trying again at once after a fast network failure.
+ * `going` hears how each attempt moves.
+ */
 export async function sendWithQuickRetries(
   base: UploadConfig,
   pending: PendingReport,
   sleep: Sleep,
-  random: RandomUnit = Math.random
+  random: RandomUnit = Math.random,
+  going: UploadGoing | null = null
 ): Promise<UploadResult> {
-  const config = { ...base, endpoint: pending.endpoint, appKey: pending.appKey };
+  const { endpoint, appKey } = pending;
+  const config = { ...base, endpoint, appKey, onTook: going?.took };
   for (let attempt = 0; ; attempt++) {
     const started = base.clock();
     try {
       return await uploadReport(config, pending.sealed());
     } catch (error) {
+      going?.restart();
       if (!(error instanceof UploadException)) throw error;
       const fast = base.clock() - started < FAST_FAILURE_MS;
       const again =

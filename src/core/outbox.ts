@@ -61,7 +61,7 @@ export class ReportOutbox {
       const name = `${now * 1000}-${Math.floor(this.random() * 2 ** 32).toString(16)}`;
       // Envelope first, then the state that points to it: a crash in between leaves an envelope
       // without state, which `pending` cleans up.
-      const { key, envelopeBytes } = await args.seal(name);
+      const { key, envelopeBytes, reportId } = await args.seal(name);
       const bytes = fromBase64url(key);
       if (bytes === null) throw new Error('the sealed key is not base64url');
       const report = new PendingReport(this, name, {
@@ -71,6 +71,7 @@ export class ReportOutbox {
         endpoint: args.endpoint,
         createdAt: now,
         nextAt: now,
+        reportId,
       });
       await report.write();
       await this.trim(report.name);

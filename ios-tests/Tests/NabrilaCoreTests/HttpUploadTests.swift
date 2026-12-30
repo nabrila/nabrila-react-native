@@ -108,6 +108,40 @@ final class HttpUploadTests: XCTestCase {
     }
   }
 
+  /// Sends a file of `size` bytes and gathers what the connection says it took.
+  private func took(_ port: UInt16, scheme: String = "http", size: Int, idleMs: Double) throws -> [Bool] {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("nabrila-\(UUID().uuidString).nbr")
+    try Data(count: size).write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let made = spec(port, body: .file(file), idleMs: idleMs)
+    let target = UploadSpec(
+      method: made.method, url: URL(string: "\(scheme)://127.0.0.1:\(port)/v1/reports")!,
+      headers: made.headers, body: made.body, idleMs: idleMs, totalMs: 10_000, ceilingMs: 60_000)
+    let done = expectation(description: "upload")
+    let lock = NSLock()
+    var heard: [Bool] = []
+    HttpUpload.send(target, took: { last in lock.withLock { heard.append(last) } }) { _ in done.fulfill() }
+    wait(for: [done], timeout: 10)
+    return lock.withLock { heard }
+  }
+
+  func testAnOpenConnectionSaysWhenItTookAllOfTheFile() throws {
+    let server = try LocalServer(reply: "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    defer { server.stop() }
+    XCTAssertEqual(server.ready.wait(timeout: .now() + 5), .success)
+    let heard = try took(server.port, size: 300_000, idleMs: 5_000)
+    XCTAssertEqual(heard.last, true)
+    XCTAssertEqual(heard.filter { $0 }.count, 1)
+  }
+
+  /// The server takes the connection and never answers the handshake: nothing of the report left.
+  func testAHandshakeThatNeverEndsTakesNothing() throws {
+    let server = try LocalServer(reply: "")
+    defer { server.stop() }
+    XCTAssertEqual(server.ready.wait(timeout: .now() + 5), .success)
+    XCTAssertEqual(try took(server.port, scheme: "https", size: 300_000, idleMs: 700), [])
+  }
+
   func testNoServerIsANetworkFailure() throws {
     // Port 9 (discard) on loopback is closed on a test machine: the connection is refused.
     switch send(spec(9, body: nil)) {

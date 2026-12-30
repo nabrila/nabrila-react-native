@@ -50,6 +50,12 @@ class SealingTest {
     return cipher.doFinal(envelope, 18, envelope.size - 18)
   }
 
+  /** The same vector as the server, the Flutter SDK and the TypeScript tests. */
+  @Test
+  fun theIdIsTheOneTheServerWorksOutFromTheSameBytes() {
+    assertEquals("QK_y6dLYki5Hr9RkjmlnSQ", reportIdOf(ByteArray(256) { it.toByte() }))
+  }
+
   @Test
   fun sealsTheScreenshotAndTheReplayFromTheirRefsIntoTheOutbox() {
     val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 5, 6)
@@ -69,6 +75,39 @@ class SealingTest {
     assertEquals(manifest, String(json, Charsets.UTF_8))
     assertArrayEquals(png, plain.copyOfRange(4 + jsonLength, 4 + jsonLength + png.size))
     assertArrayEquals(mp4, plain.copyOfRange(4 + jsonLength + png.size, plain.size))
+  }
+
+  @Test
+  fun aLighterJpegTravelsInsteadOfThePngUntilItIsReleased() {
+    val ref = attach("shot", "png", byteArrayOf(1, 2, 3))
+    attachments.send(byteArrayOf(9), insteadOf = ref)
+    val result = sealToOutbox(attachments, outbox, "a", "{}", ref, "")
+    val plain = open(outbox.read("a.nbr")!!, result.key)
+    assertArrayEquals(byteArrayOf(9), plain.copyOfRange(4 + ByteBuffer.wrap(plain).int, plain.size))
+    // What the person sees and draws on.
+    assertArrayEquals(byteArrayOf(1, 2, 3), attachments.read(ref))
+    attachments.release(ref)
+    try {
+      attachments.readShot(ref)
+      fail("expected NativeFailure")
+    } catch (e: NativeFailure) {
+      assertEquals("io", e.code)
+    }
+  }
+
+  @Test
+  fun whatIsDrawnOnAPngStaysAPng() {
+    val bare = attach("shot", "png", byteArrayOf(1))
+    assertEquals(false, attachments.holdsPng())
+    attachments.send(byteArrayOf(9), insteadOf = bare)
+    assertEquals(false, attachments.holdsPng())
+    attachments.release(bare)
+    val text = attach("shot", "png", byteArrayOf(2))
+    attachments.send(null, insteadOf = text)
+    assertEquals(true, attachments.holdsPng())
+    assertArrayEquals(byteArrayOf(2), attachments.readShot(text))
+    attachments.release(text)
+    assertEquals(false, attachments.holdsPng())
   }
 
   @Test

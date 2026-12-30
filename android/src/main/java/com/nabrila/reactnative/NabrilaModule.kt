@@ -241,6 +241,7 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
       Arguments.createMap().apply {
         putString("key", sealed.key)
         putDouble("envelopeBytes", sealed.envelopeBytes.toDouble())
+        putString("reportId", sealed.reportId)
       }
     }
   }
@@ -268,7 +269,14 @@ class NabrilaModule(reactContext: ReactApplicationContext) : NativeNabrilaSpec(r
       return promise.fail(e, NativeFailure.IO)
     }
     work(promise, NativeFailure.NETWORK) {
-      val reply = HttpUpload.send(spec)
+      val reply = HttpUpload.send(spec) { file, last ->
+        emitOnUploadProgress(
+          Arguments.createMap().apply {
+            putString("file", file.name)
+            putBoolean("last", last)
+          },
+        )
+      }
       Arguments.createMap().apply {
         putInt("status", reply.status)
         putArray("headers", Arguments.createArray().also { list ->

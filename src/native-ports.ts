@@ -1,5 +1,12 @@
 import { toBase64url } from './engine/base64url.ts';
-import type { DeviceInfo, PlatformPorts, ReplayTake, UploadBody } from './core/index.ts';
+import type {
+  DeviceInfo,
+  PlatformPorts,
+  ReplayTake,
+  UploadBody,
+  UploadRequest,
+} from './core/index.ts';
+import { guarded } from './guard.ts';
 import type { NativeReplayTake, Spec } from './NativeNabrila';
 
 /** A native rejection with the `code` the native side gave it (`too_large`, `unsupported`…). */
@@ -43,6 +50,28 @@ const bodyFields = (body: UploadBody | null) =>
     : body.kind === 'file'
       ? { bodyFile: body.name, bodyBase64: '' }
       : { bodyFile: '', bodyBase64: toBase64(body.bytes) };
+
+/** Runs `work` while `onTook` hears how `body`, an outbox file, goes out. */
+async function hearing<T>(
+  native: Spec,
+  { body, onTook }: Pick<UploadRequest, 'body' | 'onTook'>,
+  work: () => Promise<T>
+): Promise<T> {
+  // An older native build (new JavaScript sent over the air) does not tell.
+  if (!onTook || body?.kind !== 'file' || typeof native.onUploadProgress !== 'function')
+    return work();
+  const { name } = body;
+  const subscription = native.onUploadProgress(
+    guarded(({ file, last }) => {
+      if (file === name) onTook(last);
+    })
+  );
+  try {
+    return await work();
+  } finally {
+    subscription.remove();
+  }
+}
 
 /** What the native side packed; `null` for an empty ref. */
 const takeOf = (taken: NativeReplayTake): ReplayTake | null =>
@@ -113,16 +142,18 @@ export function createNativePorts(
     },
     transport: {
       async upload(request) {
-        const response = await mapped(() =>
-          native.upload({
-            method: request.method,
-            url: request.url,
-            headers: Object.entries(request.headers).map(([name, value]) => ({ name, value })),
-            ...bodyFields(request.body),
-            idleTimeoutMs: request.idleTimeoutMs,
-            totalTimeoutMs: request.totalTimeoutMs,
-            ceilingMs: request.ceilingMs,
-          })
+        const response = await hearing(native, request, () =>
+          mapped(() =>
+            native.upload({
+              method: request.method,
+              url: request.url,
+              headers: Object.entries(request.headers).map(([name, value]) => ({ name, value })),
+              ...bodyFields(request.body),
+              idleTimeoutMs: request.idleTimeoutMs,
+              totalTimeoutMs: request.totalTimeoutMs,
+              ceilingMs: request.ceilingMs,
+            })
+          )
         );
         const headers: Record<string, string> = {};
         for (const { name, value } of response.headers) headers[name.toLowerCase()] = value;

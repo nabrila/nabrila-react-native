@@ -13,6 +13,7 @@ import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import com.nabrila.core.ScreenshotJpeg
 import java.io.FileOutputStream
 import java.lang.ref.WeakReference
 
@@ -25,7 +26,7 @@ private const val LOOK_GAP_MS = 100L
  */
 internal fun copyBlocks(sdk: Int): Boolean = sdk < 34
 
-/** A screenshot written to the attachments folder. */
+/** A screenshot written to the attachments folder. [bytes] is what travels of it. */
 internal class CapturedScreen(val ref: String, val bytes: Long, val width: Int, val height: Int)
 
 /**
@@ -329,7 +330,7 @@ internal class ScreenCapture(private val attachments: Attachments, private val m
     return System.nanoTime() - began
   }
 
-  /** Writes the PNG (off the main thread) and frees the bitmap. */
+  /** Writes the PNG, and the JPEG that goes instead when it is clearly lighter (off the main thread), and frees the bitmap. */
   fun save(bitmap: Bitmap): CapturedScreen {
     val (ref, file) = attachments.create("shot", "png")
     try {
@@ -338,7 +339,9 @@ internal class ScreenCapture(private val attachments: Attachments, private val m
           throw NativeFailure(NativeFailure.CAPTURE_FAILED, "PNG encoding failed")
         }
       }
-      return CapturedScreen(ref, file.length(), bitmap.width, bitmap.height)
+      val jpeg = if (attachments.holdsPng()) null else ScreenshotJpeg.insteadOf(file.length().toInt(), bitmap)
+      attachments.send(jpeg, insteadOf = ref)
+      return CapturedScreen(ref, jpeg?.size?.toLong() ?: file.length(), bitmap.width, bitmap.height)
     } catch (e: Throwable) {
       file.delete()
       throw e

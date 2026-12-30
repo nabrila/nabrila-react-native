@@ -10,6 +10,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -206,9 +207,11 @@ class HelpersTest {
         assertTrue(e.message.orEmpty().isNotEmpty())
       }
     }
-    val second = attachments.create("shot", "png").second.also { it.writeBytes(byteArrayOf(1)) }
+    val (secondRef, second) = attachments.create("shot", "png").also { it.second.writeBytes(byteArrayOf(1)) }
+    attachments.send(byteArrayOf(2), insteadOf = secondRef)
     attachments.deleteAll()
     assertFalse(second.exists())
+    assertThrows(NativeFailure::class.java) { attachments.readShot(secondRef) }
   }
 
   @Test

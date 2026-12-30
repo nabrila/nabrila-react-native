@@ -213,14 +213,19 @@ static NabrilaNative *native(void)
     auto header = list.at(i);
     [headers addObject:@{@"name" : header.name() ?: @"", @"value" : header.value() ?: @""}];
   }
+  NSString *file = request.bodyFile();
+  __weak Nabrila *weakSelf = self;
   [native() upload:request.method()
                url:request.url()
            headers:headers
-          bodyFile:request.bodyFile()
+          bodyFile:file
         bodyBase64:request.bodyBase64()
             idleMs:request.idleTimeoutMs()
            totalMs:request.totalTimeoutMs()
          ceilingMs:request.ceilingMs()
+          progress:^(BOOL last) {
+            [weakSelf emitOnUploadProgress:@{@"file" : file, @"last" : @(last)}];
+          }
               done:settle(resolve, reject)];
 }
 

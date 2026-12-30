@@ -176,6 +176,7 @@ export class NabrilaRuntime {
       sleep: deps.sleep,
       scheduler: deps.scheduler,
       onDelivered: (results) => this.setUndelivered(results),
+      linkAtSend: () => this.config.linkAtSend(),
       onSent: (result, key, endpoint, appKey) => {
         void this.sent
           .remember({ id: result.id, key, endpoint, appKey, expiresAt: result.expiresAt })
