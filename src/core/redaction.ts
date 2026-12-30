@@ -394,16 +394,62 @@ function scanValueEnd(text: string, start: number, name: string): number {
   return end < 0 ? scanBareEnd(text, open + 1) : end;
 }
 
+/**
+ * Where the cookies that begin at `start` end, when a value in quotes is one of them: `a="x"; sid=abc`.
+ * A quote that opens no value (`"Cookie: a=", "b": 1`) is of the text around them.
+ */
+function scanCookiesEnd(text: string, start: number): number {
+  const n = text.length;
+  let end = start;
+  for (;;) {
+    const from = end;
+    end = scanBareEnd(text, end);
+    let next = end;
+    while (text.charCodeAt(next) === 0x20) next++;
+    if (text.charCodeAt(next) === 0x3b /* ; */) end = next;
+    const c = text.charCodeAt(end);
+    if (c === 0x3b /* ; */) {
+      do end++;
+      while (isPairWs(text.charCodeAt(end)));
+    } else if (isQuote(c)) {
+      const depth = depthOf(text, end, start);
+      const open = openingOf(end, depth);
+      if (open > from && text.charCodeAt(open - 1) !== 0x3d /* = */) return Math.max(from, open);
+      const close = scanQuotedEnd(text, end, depth);
+      const after = text.charCodeAt(close);
+      if (close > end && (close >= n || isCutPoint(after) || after === 0x5c) /* \ */) end = close;
+      else if (end + 1 < n && !isCutPoint(text.charCodeAt(end + 1))) end++;
+      else return Math.max(from, open);
+    } else return end;
+  }
+}
+
+/** Where a value starts after the line breaks and tabs that JSON read as text writes as `\n`. */
+function skipEscapedWs(text: string, start: number): number {
+  let at = start;
+  for (;;) {
+    let next = at;
+    while (text.charCodeAt(next) === 0x5c /* \ */) next++;
+    if (next > at && /[nrt]/.test(text.charAt(next))) at = next + 1;
+    else if (isPairWs(text.charCodeAt(at))) at++;
+    else return at;
+  }
+}
+
 function scanLineEnd(text: string, start: number): number {
   let end = start;
   while (end < text.length && text[end] !== '\r' && text[end] !== '\n') end++;
   return end;
 }
 
-/** Adds what the `tails` hide to `ranges`. One that starts inside another still hides its line. */
-function addTails(text: string, tails: Tail[], ranges: Range[]): void {
+/**
+ * Adds what the `tails` hide to `ranges`, and the cookies after a value to `more`. One that starts inside
+ * another still hides its line.
+ */
+function addTails(text: string, tails: Tail[], ranges: Range[], more: Range[]): void {
   tails.sort((a, b) => a.at - b.at);
   let hidden = 0;
+  let cookies = 0;
   let lineStart = 0;
   let lineEnd = -1;
   for (const { at, name } of tails) {
@@ -415,6 +461,10 @@ function addTails(text: string, tails: Tail[], ranges: Range[]): void {
       if (valEnd > start) {
         ranges.push({ start, end: valEnd, wrap: '' });
         hidden = end = valEnd;
+        if (start >= cookies && COOKIE.test(name)) {
+          cookies = scanCookiesEnd(text, start);
+          if (cookies > valEnd) more.push({ start, end: cookies, wrap: '' });
+        }
       }
     }
     if (name !== '' && !AUTHORIZATION.test(name)) continue;
@@ -425,11 +475,31 @@ function addTails(text: string, tails: Tail[], ranges: Range[]): void {
   }
 }
 
+const byStart = (a: Range, b: Range): number => a.start - b.start || b.wrap.length - a.wrap.length;
+
+/**
+ * Adds the file of each `data:` URL that `ranges` leave without its header: `signature: data:image/png`
+ * is a value that ends at the `;`, and what follows no longer looks like a file.
+ */
+function addFiles(text: string, ranges: readonly Range[], more: Range[]): void {
+  let hidden = 0;
+  let i = 0;
+  for (const match of text.matchAll(DATA_URL)) {
+    const start = match.index;
+    const header = start + (match[1] ?? match[2] ?? '').length;
+    while (i < ranges.length && ranges[i]!.start < header)
+      hidden = Math.max(hidden, ranges[i++]!.end);
+    if (hidden <= start) continue;
+    hidden = Math.max(hidden, scanBareEnd(text, start + match[0].length));
+    more.push({ start, end: hidden, wrap: '' });
+  }
+}
+
 /**
  * `text` without its `ranges`: those that touch are one. A hidden line with a value that ends on a later
- * one goes on to the end of that one.
+ * one goes on to the end of that one. What is hidden in the end goes to `hidden`.
  */
-function hideRanges(text: string, ranges: readonly Range[]): string {
+function hideRanges(text: string, ranges: readonly Range[], hidden?: Range[]): string {
   let out = '';
   let from = 0;
   let inLine = false;
@@ -438,49 +508,62 @@ function hideRanges(text: string, ranges: readonly Range[]): string {
       out += text.slice(from, start) + wrap + REDACTED + wrap;
       from = end;
       inLine = line;
+      hidden?.push({ start, end, wrap });
     } else {
       inLine ||= line;
-      if (end > from) from = inLine ? scanLineEnd(text, end) : end;
+      if (end > from) {
+        from = inLine ? scanLineEnd(text, end) : end;
+        const last = hidden?.at(-1);
+        if (last) last.end = from;
+      }
     }
   }
   return out + text.slice(from);
 }
 
 /**
- * Linear O(N) redaction of the values in `name=value`, `name: value` and `"name": "value"`, anchored on
- * `:` and `=`. What the value of any other name holds is read too: a URL, or JSON kept as text. Returns
- * `text` untouched when nothing changes. With `truncated`, a sensitive value whose closing quote was cut
- * off is redacted to the end.
+ * Linear O(N) search for the values in `name=value`, `name: value` and `"name": "value"`, anchored on
+ * `:` and `=`. What the value of any other name holds is read too: a URL, or JSON kept as text. With
+ * `truncated`, a sensitive value whose closing quote was cut off goes on to the end. What the steps
+ * after this one must not know of goes to `more`: see {@link hideSteps}.
  */
-function redactPairs(text: string, truncated: boolean): string {
+function findPairs(text: string, truncated: boolean, files: boolean, more: Range[]): Range[] {
   const ranges: Range[] = [];
   const tails: Tail[] = [];
-  const listed = scanPairs(text, truncated, false, ranges, tails);
-  if (ranges.length === 0) return text;
+  const breaks: Tail[] = [];
+  const listed = scanPairs(text, truncated, false, ranges, tails, more, breaks);
   // After `authorization: {…}` the scan can go on from the `}` or from the next line, and each finds
   // pairs that the other reads as part of a value. What either one finds is hidden.
-  if (listed) scanPairs(text, truncated, true, ranges, tails);
+  if (listed) scanPairs(text, truncated, true, ranges, tails, more, breaks);
   if (tails.length > 0) {
-    addTails(text, tails, ranges);
-    ranges.sort((a, b) => a.start - b.start || b.wrap.length - a.wrap.length);
+    addTails(text, tails, ranges, more);
+    ranges.sort(byStart);
   }
-  return hideRanges(text, ranges);
+  if (breaks.length > 0) addTails(text, breaks, more, more);
+  if (files && ranges.length > 0) {
+    addFiles(text, more.length > 0 ? [...ranges, ...more].sort(byStart) : ranges, more);
+  }
+  return ranges;
 }
 
 /**
- * Finds the values that {@link redactPairs} hides. True when one is the list or object of an
- * authorization; with `byLine`, such a value is its line.
+ * Finds the values of {@link findPairs}. True when one is the list or object of an
+ * authorization; with `byLine`, such a value is its line. What it finds after a value goes to `tails`,
+ * the cookies after one in quotes to `more`, and the values after an escaped line break to `breaks`.
  */
 function scanPairs(
   text: string,
   truncated: boolean,
   byLine: boolean,
   ranges: Range[],
-  tails: Tail[]
+  tails: Tail[],
+  more: Range[],
+  breaks: Tail[]
 ): boolean {
   const n = text.length;
   let cursor = 0;
   let anyListed = false;
+  let cookies = 0;
   let nextColon = text.indexOf(':', 0);
   let nextEq = text.indexOf('=', 0);
   while (cursor < n) {
@@ -549,6 +632,14 @@ function scanPairs(
     }
     if (valEnd <= valStart + wrap.length) continue;
     ranges.push({ start: valStart, end: valEnd, wrap });
+    if (wrap === '' && valStart >= cookies && COOKIE.test(name)) {
+      cookies = scanCookiesEnd(text, valStart);
+      if (cookies > valEnd) more.push({ start: valStart, end: cookies, wrap: '' });
+    }
+    if (text.charCodeAt(valStart) === 0x5c /* \ */) {
+      const at = skipEscapedWs(text, valStart);
+      if (at > valStart) breaks.push({ at, name });
+    }
     if (listed) {
       anyListed = true;
       tails.push({ at: valEnd, name: '' });
@@ -570,6 +661,62 @@ export function redactText(text: string): string {
   return redact(text, false);
 }
 
+/** `text` with what `pattern` finds redacted. With `steps`, what was hidden is one more of them. */
+function hideMatches(text: string, pattern: RegExp, steps: Range[][] | undefined): string {
+  const isFile = pattern === DATA_URL;
+  if (!steps) return text.replace(pattern, isFile ? `$1$2${REDACTED}` : REDACTED);
+  const ranges: Range[] = [];
+  for (const match of text.matchAll(pattern)) {
+    const header = isFile ? (match[1] ?? match[2] ?? '').length : 0;
+    ranges.push({ start: match.index + header, end: match.index + match[0].length, wrap: '' });
+  }
+  steps.push(ranges);
+  let out = '';
+  let from = 0;
+  for (const { start, end } of ranges) {
+    out += text.slice(from, start) + REDACTED;
+    from = end;
+  }
+  return out + text.slice(from);
+}
+
+/** Where `ranges` of the text that `step` left are in the text it was given. */
+function beforeStep(ranges: readonly Range[], step: readonly Range[]): Range[] {
+  // Two that touch the same redacted value overlap once back: starts and ends are followed apart.
+  const follow = (isEnd: boolean): ((at: number) => number) => {
+    let i = 0;
+    let shift = 0;
+    return (at) => {
+      for (; i < step.length; i++) {
+        const { start, end, wrap } = step[i]!;
+        const from = start - shift;
+        const to = from + REDACTED.length + 2 * wrap.length;
+        if (at <= from) break;
+        if (at < to) return isEnd ? end : start;
+        shift = end - to;
+      }
+      return at + shift;
+    };
+  };
+  const startOf = follow(false);
+  const endOf = follow(true);
+  return ranges.map(({ start, end }) => ({ start: startOf(start), end: endOf(end), wrap: '' }));
+}
+
+/**
+ * `text` without what each of the `steps` hid, one after another, nor `more`. No step reads a text in
+ * which `more` is hidden, so none can miss what it finds without it.
+ */
+function hideSteps(text: string, steps: readonly Range[][], more: Range[]): string {
+  const all = more;
+  steps.forEach((ranges, i) => {
+    let found: readonly Range[] = ranges;
+    for (let j = i - 1; j >= 0; j--) found = beforeStep(found, steps[j]!);
+    for (const range of found) all.push(range);
+  });
+  return hideRanges(text, all.sort(byStart));
+}
+
 function redact(text: string, truncated: boolean): string {
   if (text === '') return text;
   let out = text;
@@ -579,11 +726,20 @@ function redact(text: string, truncated: boolean): string {
   const token = out.includes('eyJ');
   if (token) out = out.replace(JWT_OR_RUN, redactJwt);
   const colon = out.includes(':');
-  if (colon || out.includes('=')) out = redactPairs(out, truncated);
-  if (out.includes('@')) out = out.replace(EMAIL, REDACTED);
-  if (mayHoldDataUrl(out, colon)) out = out.replace(DATA_URL, `$1$2${REDACTED}`);
+  const files = mayHoldDataUrl(out, colon);
+  const source = out;
+  const more: Range[] = [];
+  let steps: Range[][] | undefined;
+  if (colon || out.includes('=')) {
+    const ranges = findPairs(out, truncated, files, more);
+    if (more.length > 0) steps = [[]];
+    if (ranges.length > 0) out = hideRanges(out, ranges, steps?.[0]);
+  }
+  if (out.includes('@')) out = hideMatches(out, EMAIL, steps);
+  if (files) out = hideMatches(out, DATA_URL, steps);
   // Last, as the pairs above are read differently after a value that is already redacted.
-  return token && out.includes('\\') ? out.replace(ESCAPED_JWT, REDACTED) : out;
+  if (token && out.includes('\\')) out = hideMatches(out, ESCAPED_JWT, steps);
+  return steps ? hideSteps(source, steps, more) : out;
 }
 
 /** The end of the longest head of `text` within `limit` that does not split a token. */

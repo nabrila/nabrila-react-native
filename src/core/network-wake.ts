@@ -10,7 +10,7 @@ import type { Clock, RandomUnit } from './ports.ts';
  */
 export const WAKE_FLOOR_MS = 5 * 60_000;
 
-/** What a key may send per minute (`UPLOAD_LIMITER` in `wrangler.toml`); the rest is refused. */
+/** What a key may send per minute (`UPLOAD_LIMITER` in `cloudflare.config.ts`); the rest is refused. */
 const BURST = 10;
 const BURST_WINDOW_MS = 60_000;
 
