@@ -306,7 +306,8 @@ export class ReportDelivery {
     if (!early && !pending.dueAt(this.config.clock())) return true;
     const epoch = this.epoch;
     try {
-      const config = { ...this.config, endpoint: pending.endpoint, appKey: pending.appKey };
+      const { endpoint, appKey } = pending;
+      const config = { ...this.config, endpoint, appKey, saved: true };
       if (this.network.mustAsk(pending.endpoint, early)) {
         this.network.count();
         await askForRoom(config);

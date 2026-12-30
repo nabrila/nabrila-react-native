@@ -1,3 +1,9 @@
+## 0.5.3
+
+- Someone who sends a new report is no longer refused because the saved reports of the
+  team are going out at the same time. The SDK marks an upload that waited in the phone,
+  and the server counts those apart.
+
 ## 0.5.2
 
 - **Privacy fix.** On iOS, a picture taken while the phone was being turned could show, at

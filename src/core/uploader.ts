@@ -27,6 +27,12 @@ const CEILING_MS = 15 * 60_000;
 export const uploadTimeoutMs = (bytes: number): number =>
   KEY_TIMEOUT_MS + Math.floor((bytes * 1000) / 16_384);
 
+/**
+ * Marks an upload from the outbox, and the question before it: the server counts them apart, so a
+ * team whose saved reports all go at once does not use up the minute of whoever sends a new one.
+ */
+const SAVED_HEADER = { 'X-Nabrila-Saved': '1' };
+
 /** A report ready to send: the envelope (a file in the outbox) and the key that opens it. */
 export type SealedReport = { body: UploadBody; key: Uint8Array };
 
@@ -57,6 +63,8 @@ export type UploadConfig = {
   client: string;
   /** The key never leaves the phone, even if the plan keeps keys. */
   keepKeyOnDevice?: boolean;
+  /** The report waited in the outbox and nobody is watching it go: see {@link SAVED_HEADER}. */
+  saved?: boolean;
   clock: Clock;
   log?: (message: string) => void;
 };
@@ -137,6 +145,7 @@ export async function askForRoom(config: UploadConfig): Promise<void> {
     url: `${config.endpoint}/api/v1/reports`,
     body: { kind: 'bytes', bytes: new Uint8Array(1) },
     totalTimeoutMs: KEY_TIMEOUT_MS,
+    headers: SAVED_HEADER,
   });
   const refusal = failureOf(response, new Date(config.clock()));
   if (refusal.retryable) throw refusal;
@@ -167,6 +176,7 @@ export async function uploadReport(
     url: `${config.endpoint}/api/v1/reports`,
     body: sealed.body,
     totalTimeoutMs: uploadTimeoutMs(byteLength(sealed.body)),
+    headers: config.saved ? SAVED_HEADER : {},
   });
   if (response.status !== 201 && response.status !== 200) {
     throw failureOf(response, new Date(config.clock()));
