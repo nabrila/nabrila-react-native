@@ -4,7 +4,7 @@
  */
 
 import { clip } from './clip.ts';
-import { redactSegment } from './redaction.ts';
+import { redactPath } from './redaction.ts';
 
 /** Ring buffer capacity: the viewer keeps the last 150 events too. */
 export const MAX_EVENTS = 150;
@@ -309,6 +309,5 @@ export class EventBuffer {
 /** The route name without its query or fragment, with secret path segments (emails, JWTs, long tokens) redacted. */
 export function routeName(route: string): string {
   const cut = route.search(/[?#]/);
-  const path = cut < 0 ? route : route.slice(0, cut);
-  return path.split('/').map(redactSegment).join('/');
+  return redactPath(cut < 0 ? route : route.slice(0, cut));
 }

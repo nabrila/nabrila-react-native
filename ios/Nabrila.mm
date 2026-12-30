@@ -276,6 +276,7 @@ static NabrilaNative *native(void)
 {
   [native() stopShake];
   [native() stopReplay];
+  [native() forgetReplay];
   [native() stopPerformance];
   [native() setNativeViewMark:0 edge:0 label:0 labelBackground:0 text:@""];
 }

@@ -19,16 +19,18 @@ import type { Annotation, AnnotationTool, Point } from './annotations.ts';
 import { BurnView } from './BurnView.tsx';
 import { DescribeStep } from './DescribeStep.tsx';
 import { CloseDialog, DiscardDialog } from './DiscardDialog.tsx';
-import type { FlowSession } from './host.ts';
+import { flowHost, type FlowSession } from './host.ts';
 import { locate, type PointedElement } from './locate.ts';
 import { MarkStep } from './MarkStep.tsx';
 import { linkOf } from './MyReports.tsx';
 import { DoneView } from './DoneView.tsx';
 import { FailedView, SendingView } from './ResultViews.tsx';
-import { Shipment } from './shipment.ts';
 import { colors } from './style.ts';
 import { replaySeconds } from './summary.ts';
 import { useEffectOnce } from './use-effect-once.ts';
+
+/** Marks these screens: the native side records nothing until they are gone. */
+const REPORT_ID = 'nabrila-report';
 
 type Phase = 'editing' | 'sending' | 'done' | 'failed';
 type Failed = { failure: UploadFailure; saved: boolean; drawingLost: boolean };
@@ -38,7 +40,7 @@ type Failed = { failure: UploadFailure; saved: boolean; drawingLost: boolean };
  * then send and get the link. Closing at any step before sending sends nothing.
  */
 export function ReportFlow({ session }: { session: FlowSession }) {
-  const { runtime } = session;
+  const { runtime, shipment } = session;
   const s = flowStrings();
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
   const [tool, setTool] = useState<AnnotationTool>('pen');
@@ -56,9 +58,6 @@ export function ReportFlow({ session }: { session: FlowSession }) {
   const burnFail = useRef<(() => void) | null>(null);
   const onBurnReady = useCallback(() => burnReady.current?.(), []);
   const onBurnFail = useCallback(() => burnFail.current?.(), []);
-  const [shipment] = useState(
-    () => new Shipment(runtime, session.png, session.replay, session.snapshot)
-  );
 
   const [summary, setSummary] = useState(session.summary);
   // Until the video is made, the summary tells what was frozen. The video may cover less, or not be.
@@ -78,15 +77,15 @@ export function ReportFlow({ session }: { session: FlowSession }) {
   const close = useCallback(() => {
     if (closed.current) return;
     closed.current = true;
-    shipment.dispose();
     session.finish(outcome.current);
-  }, [shipment, session]);
+  }, [session]);
 
   // The app took the scope away while the flow was open: it ends as if closed, so `open()`
   // resolves and recording starts again. Checked a moment later, as Strict Mode mounts twice.
   const alive = useRef(false);
   const closeRef = useLatest(close);
   useEffectOnce(() => {
+    flowHost.shown();
     alive.current = true;
     return () => {
       alive.current = false;
@@ -192,7 +191,7 @@ export function ReportFlow({ session }: { session: FlowSession }) {
   if (burning && session.imageUri) {
     return (
       // No background here: the picture is all that is on screen when the screen is taken.
-      <View style={styles.burn}>
+      <View collapsable={false} nativeID={REPORT_ID} style={styles.burn}>
         <BurnView
           imageUri={session.imageUri}
           annotations={annotations}
@@ -203,7 +202,7 @@ export function ReportFlow({ session }: { session: FlowSession }) {
     );
   }
   return (
-    <View style={styles.root}>
+    <View collapsable={false} nativeID={REPORT_ID} style={styles.root}>
       <SafeAreaView style={[styles.fill, styles.safe]}>
         {phase === 'editing' && step === 0 ? (
           <MarkStep

@@ -1,3 +1,38 @@
+## 0.5.2
+
+- **Privacy fix.** On iOS, a picture taken while the phone was being turned could show, at
+  the edge of a list that was still growing, part of something marked as hidden. The
+  replay and the screenshot of a report now wait until the turn is over, a third of a
+  second.
+- **Privacy fix.** On Android, the replay of a second report no longer shows the report
+  that was closed just before it. The first picture taken after the close could still
+  show its screen, with the screenshot and the drawings. Now recording goes on only once
+  that screen is gone, on iOS too.
+- The screenshot and the replay of a report are let go of also when the SDK stops before
+  its screen is there and, on iOS, when the JavaScript reloads with a report open.
+- **Privacy fix.** A `data:` URL inside a log line, a body, a path, a query value or a
+  `Location` or `Referer` header no longer shows the file it holds, also when its
+  base64 is split over lines.
+- **Privacy fix.** When a sensitive name has no value, as in `X-CSRF-Token:` right before
+  `Authorization: Token …`, the value of the next one is hidden too.
+- **Privacy fix.** An email or a token used as a key in a JSON body is hidden.
+- **Privacy fix.** `Authorization: [a] b` hides the whole line, as in Flutter.
+- **Privacy fix.** A JWT right after a line break is hidden in a body of over 200,000
+  characters.
+- Saved reports no longer use up data while there is no usable network. Before one is
+  tried ahead of its time, the SDK asks with a request of one byte whether the server
+  takes it now, and sends the report only then.
+- When a team shares a key and comes back online together, a saved report that finds the
+  key over its limit is tried again within about 18 minutes, instead of up to an hour
+  later, and asks first.
+- With ten reports saved, the tenth goes about a minute after the others.
+- On Android, a replay video whose colors came out clearly wrong, as in a green one, is no
+  longer sent. The report goes out with the single pictures.
+- On iOS, the replay gets in the way of the app less while a list scrolls. The colors of
+  each picture are now converted off the main thread, where that gives the same picture and
+  costs less: the first pictures of each session find out. What is hidden is still measured
+  and covered as before.
+
 ## 0.5.1
 
 - Drawing on the screenshot keeps up with the finger, however much is already drawn.

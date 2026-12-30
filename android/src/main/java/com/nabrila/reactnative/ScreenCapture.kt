@@ -108,6 +108,10 @@ internal class ScreenCapture(private val attachments: Attachments, private val m
     lit.rest()
   }
 
+  /** Whether the screens of the report are in [view], where the last thing that came is the last child. */
+  fun showsReport(view: View): Boolean = view.getTag(maskId) == REPORT_NAME ||
+    view is ViewGroup && (view.childCount - 1 downTo 0).any { showsReport(view.getChildAt(it)) }
+
   private fun touched(window: Window, event: MotionEvent) {
     val decor = window.decorView
     // From a finger that comes to one that goes, the frames the app draws tell what is new.

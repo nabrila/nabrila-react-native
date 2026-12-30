@@ -200,6 +200,22 @@ final class ReplayPaceTests: XCTestCase {
     XCTAssertTrue((2...6).contains(taken.count) && gaps(taken).allSatisfy { $0 >= 400 }, "\(taken)")
   }
 
+  /// The timer was set for the first one, and another came right before the picture.
+  func testAPictureIsForTheOldestAnswerItCanShow() {
+    var pace = pace(cost: 3)
+    pace.answered(nowMs: 10_500)
+    pace.answered(nowMs: 10_600)
+    take(&pace, 10_620, 1000)
+    XCTAssertEqual(pace.newsInMs(nowMs: 10_620, mode: mode(1000)), 400)
+    // Again, and none is owed for the first any more.
+    pace.answered(nowMs: 11_000)
+    take(&pace, 11_020, 1000)
+    pace.answered(nowMs: 11_100)
+    XCTAssertEqual(pace.newsInMs(nowMs: 11_100, mode: mode(1000)), 320)
+    take(&pace, 11_420, 1000)
+    XCTAssertNil(pace.newsInMs(nowMs: 11_420, mode: mode(1000)))
+  }
+
   func testAnAppThatShowsNothingOfTheAnswersHasItsWindowCopiedOnce() {
     var pace = pace(cost: 3)
     pace.answered(nowMs: 10_500)

@@ -16,6 +16,9 @@ internal class ScreenCapture {
   val coveredThePast = false
   val moving = false
   var fail = false
+  /** Whether the screens of the report are still in the window. */
+  var report = false
+  fun showsReport(view: View) = report
   var attempts = 0
   /** Holds back the end of a copy, which is then [late]. */
   var slow = false

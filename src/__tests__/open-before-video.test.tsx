@@ -347,3 +347,147 @@ describe('the report opens before its video is made', () => {
     expect(calls).toContain(`release ${REF}`);
   });
 });
+
+/** The native calls that say what is held, in the order they were made. */
+const held = (calls: string[]) =>
+  calls.filter((call) => /^(release|freezeReplay|packReplay|startReplay|stopReplay)/.test(call));
+const reportScreens = () => JSON.stringify(screen.toJSON()).split('"nativeID":"nabrila-report"');
+const canvasLayout = { nativeEvent: { layout: { x: 0, y: 0, width: 200, height: 400 } } };
+const touch = (x: number, y: number) => ({
+  nativeEvent: { touches: [{ locationX: x, locationY: y }] },
+});
+const draw = async () => {
+  const canvas = screen.getByTestId('nabrila-canvas');
+  await fireEvent(canvas, 'layout', canvasLayout);
+  await fireEvent(canvas, 'touchStart', touch(20, 20));
+  await fireEvent(canvas, 'touchMove', touch(80, 80));
+  await fireEvent(canvas, 'touchEnd', { nativeEvent: { touches: [] } });
+};
+const burn = async () => {
+  await fireEvent(await screen.findByTestId('nabrila-burn'), 'layout', canvasLayout);
+  await fireEvent(screen.getByTestId('nabrila-burn-image'), 'load');
+};
+/** A replay with another ref each time. */
+const refs = () => {
+  let count = 0;
+  return jest.fn(async () => ({ ref: `replay-${++count}.take`, spanMs: 12_000 }));
+};
+
+describe('what a report holds, and when it lets go', () => {
+  it('marks every screen of the report, for the recorder to wait until they are gone', async () => {
+    const { finish } = await app();
+    expect(reportScreens()).toHaveLength(1);
+    await open();
+    expect(reportScreens()).toHaveLength(2);
+    await finish(video(12));
+    await draw();
+    await press(s.next);
+    expect(reportScreens()).toHaveLength(2);
+    await press(s.send);
+    // Only the drawings, to take them: this too is the report.
+    await screen.findByTestId('nabrila-burn');
+    expect(reportScreens()).toHaveLength(2);
+    await burn();
+    await screen.findByText(s.linkReady);
+    expect(reportScreens()).toHaveLength(2);
+    await press(s.close);
+    expect(reportScreens()).toHaveLength(1);
+  });
+
+  it('lets go when the SDK is shut down before the screens are there', async () => {
+    const { calls, finish } = await app();
+    const present = flowHost.present;
+    jest.spyOn(flowHost, 'present').mockImplementation((session) => {
+      present(session);
+      shutdown();
+    });
+    const opened = await open();
+    expect(screen.queryByLabelText(s.next)).toBeNull();
+    expect(opened.result).toEqual({ kind: 'cancelled' });
+    expect(calls.filter((call) => call === `release ${REF}`)).toHaveLength(1);
+    expect(calls.filter((call) => call === 'release png-1')).toHaveLength(1);
+    expect(flowHost.getState().session).toBeNull();
+    await finish(EMPTY);
+  });
+
+  it('keeps what a send is using when the SDK is shut down, and lets go once it ends', async () => {
+    const { calls, finish } = await app();
+    await open();
+    await press(s.next);
+    await press(s.send);
+    calls.length = 0;
+    await act(async () => {
+      shutdown();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(calls.filter((call) => call.startsWith('release'))).toEqual([]);
+    await finish(video(12));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(calls.filter((call) => call === `release ${REF}`)).toHaveLength(1);
+    expect(calls.filter((call) => call === 'release png-1')).toHaveLength(1);
+  });
+
+  it('lets go of one report before it freezes the next, and an old close does not end it', async () => {
+    const { calls } = await app({
+      freezeReplay: refs(),
+      packReplay: jest.fn(async (ref: string) => ({ ...video(12), ref })),
+    });
+    await open();
+    const first = flowHost.getState().session!;
+    calls.length = 0;
+    await press(s.cancel);
+    await open();
+    expect(held(calls)).toEqual(['release png-1', 'release replay-1.take']);
+    const second = flowHost.getState().session!;
+    expect(second.replay?.ref).toBe('replay-2.take');
+    await act(async () => first.finish({ kind: 'cancelled' }));
+    expect(flowHost.getState().session).toBe(second);
+    expect(second.runtime.paused).toBe(true);
+    await press(s.cancel);
+    expect(held(calls)).toEqual([
+      'release png-1',
+      'release replay-1.take',
+      'release png-2',
+      'release replay-2.take',
+    ]);
+  });
+
+  it('keeps the video from a failure to the next try, with the drawings taken again', async () => {
+    let captures = 0;
+    const { calls, fake, finish } = await app({
+      captureScreen: jest.fn(async () => {
+        if (++captures === 2) throw new Error('no capture');
+        return { ref: `png-${captures}`, bytes: 100, width: 400, height: 800 };
+      }),
+    });
+    await open();
+    await finish(video(12));
+    await draw();
+    await press(s.next);
+    calls.length = 0;
+    await press(s.send);
+    await burn();
+    await screen.findByText(s.errDrawing);
+    await press(s.editAgain);
+    expect(held(calls)).toEqual([]);
+    await press(s.send);
+    await burn();
+    await screen.findByText(s.linkReady);
+    expect(fake.seals.map((seal) => [seal.pngRef, seal.replayRef])).toEqual([['png-3', REF]]);
+    expect(held(calls)).toEqual([]);
+    await press(s.close);
+    expect(held(calls)).toEqual(['release png-1', 'release png-3', `release ${REF}`]);
+  });
+
+  it('does not start to record over a report opened before the SDK had started', async () => {
+    let begin = () => {};
+    setStartDeferral((work) => void (begin = work));
+    const { calls, finish } = await app();
+    await open();
+    await act(async () => begin());
+    expect(calls).not.toContain('startReplay');
+    await press(s.cancel);
+    expect(calls.filter((call) => call === 'startReplay')).toHaveLength(1);
+    await finish(EMPTY);
+  });
+});

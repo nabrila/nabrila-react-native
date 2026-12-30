@@ -108,6 +108,11 @@ struct ViewScan {
     view.accessibilityLabel == maskName || view.accessibilityIdentifier == maskName || nativeName(view) == maskName
   }
 
+  /// Whether the screens of the report are in `view`, where the last thing that came is the last subview.
+  static func showsReport(_ view: UIView) -> Bool {
+    nativeName(view) == reportName || view.subviews.reversed().contains(where: showsReport)
+  }
+
   /// How the `nativeID` of every view of the SDK begins, `maskName` too.
   private static let ownPrefix = "nabrila-"
 

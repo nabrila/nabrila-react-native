@@ -126,6 +126,22 @@ export async function storeKey(
   }
 }
 
+/**
+ * Asks whether the server takes a report of this app now, before sending a whole one: an upload of
+ * one byte, which the API refuses as a broken envelope once the burst limit and the key let it in,
+ * and keeps nothing. Throws what would only delay a report; a final refusal is left for the report.
+ */
+export async function askForRoom(config: UploadConfig): Promise<void> {
+  const response = await send(config, {
+    method: 'POST',
+    url: `${config.endpoint}/api/v1/reports`,
+    body: { kind: 'bytes', bytes: new Uint8Array(1) },
+    totalTimeoutMs: KEY_TIMEOUT_MS,
+  });
+  const refusal = failureOf(response, new Date(config.clock()));
+  if (refusal.retryable) throw refusal;
+}
+
 function parseCreated(response: UploadResponse): Record<string, unknown> & { id: string } {
   // A 2xx that is not our JSON (a captive portal's login page, a proxy) means the report never
   // reached Nabrila: it is retried.

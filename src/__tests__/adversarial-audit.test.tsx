@@ -53,9 +53,17 @@ function fakeXhr() {
 }
 
 function flowSession(runtime: NabrilaRuntime, finish: FlowSession['finish']): FlowSession {
+  const png = { ref: 'png-1', bytes: 10, width: 100, height: 200 };
+  const snapshot = {
+    events: runtime.buffer,
+    capturedAt: Date.now(),
+    activeRoute: null,
+    context: new Map(),
+  };
+  const shipment = new Shipment(runtime, png, null, snapshot);
   return {
     runtime,
-    png: { ref: 'png-1', bytes: 10, width: 100, height: 200 },
+    png,
     replay: null,
     imageUri: 'file:///shot.png',
     summary: {
@@ -67,13 +75,12 @@ function flowSession(runtime: NabrilaRuntime, finish: FlowSession['finish']): Fl
       replaySeconds: null,
       contextKeys: [],
     },
-    snapshot: {
-      events: runtime.buffer,
-      capturedAt: Date.now(),
-      activeRoute: null,
-      context: new Map(),
+    snapshot,
+    shipment,
+    finish: (result) => {
+      shipment.dispose();
+      finish(result);
     },
-    finish,
   };
 }
 

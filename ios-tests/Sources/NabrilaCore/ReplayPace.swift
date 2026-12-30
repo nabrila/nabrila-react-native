@@ -48,6 +48,8 @@ struct ReplayPace {
   /// The newest answer of the network that no picture shows, the one that the picture being taken does,
   /// and when one was last taken for that.
   private var answeredMs: Int?
+  /// The oldest of them: when they keep coming, the newest is always too young to be in a picture.
+  private var oldestMs: Int?
   private var showing: Int?
   private var newsMs: Int?
 
@@ -78,7 +80,7 @@ struct ReplayPace {
   mutating func began(nowMs: Int) {
     beforeMs = lastMs
     lastMs = nowMs
-    showing = answeredMs.flatMap { (Self.answerMs...Self.answerStaleMs).contains(nowMs - $0) ? $0 : nil }
+    showing = [answeredMs, oldestMs].compactMap { $0 }.first { (Self.answerMs...Self.answerStaleMs).contains(nowMs - $0) }
   }
 
   /// The one that began could not be taken: nothing has to wait because of it.
@@ -103,6 +105,7 @@ struct ReplayPace {
     if let showing {
       // Another one may have come meanwhile.
       if answeredMs == showing { answeredMs = nil }
+      oldestMs = answeredMs
       newsMs = lastMs
     }
     tapped = false
@@ -118,13 +121,15 @@ struct ReplayPace {
   /// that it drew, so an app that asks the network again and again and shows nothing of it would have
   /// its window copied each time: after one that was for nothing, the answers wait for a change.
   mutating func answered(nowMs: Int) {
-    if !idle { answeredMs = nowMs }
+    if idle { return }
+    answeredMs = nowMs
+    if oldestMs.map({ nowMs - $0 > Self.answerStaleMs }) ?? true { oldestMs = nowMs }
   }
 
   /// The answer did not change the layer tree. The next interval still checks for a delayed update.
   mutating func unchanged() {
     if answeredMs != nil { idle = true }
-    answeredMs = nil
+    (answeredMs, oldestMs) = (nil, nil)
   }
 
   /// Milliseconds until the picture of what the network answered; nil when there is none to take, or

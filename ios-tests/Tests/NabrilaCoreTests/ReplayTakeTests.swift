@@ -82,4 +82,30 @@ final class ReplayTakeTests: XCTestCase {
     XCTAssertNotNil(try taker.pack(second.ref, budgetBytes: 1_000_000))
     XCTAssertTrue(try taker.release(second.ref))
   }
+
+  func testLettingGoWhileTheNextOneIsFrozenResumesNothing() throws {
+    let first = try freeze(try frames(2))
+    let second = try taker.freezing {
+      XCTAssertFalse(try taker.release(first.ref), "the next report has paused the recording")
+      return try freeze(try frames(2))
+    }
+    XCTAssertNotNil(try taker.pack(second.ref, budgetBytes: 1_000_000))
+    XCTAssertEqual(files(), [second.ref])
+    XCTAssertTrue(try taker.release(second.ref))
+    // One that ends in nothing gives the next release its say back.
+    XCTAssertThrowsError(try taker.freezing { throw NativeError(code: "io") })
+    XCTAssertTrue(try taker.release(second.ref))
+  }
+
+  func testForgetsTheReportOfAJavaScriptThatIsGone() throws {
+    taker.forget()
+    let packed = try freeze(try frames(2))
+    XCTAssertNotNil(try taker.pack(packed.ref, budgetBytes: 1_000_000))
+    taker.forget()
+    XCTAssertEqual(files(), [])
+    let frozen = try freeze(try frames(2))
+    taker.forget()
+    XCTAssertNil(try taker.pack(frozen.ref, budgetBytes: 1_000_000))
+    XCTAssertEqual(files(), [])
+  }
 }

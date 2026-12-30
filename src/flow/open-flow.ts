@@ -9,6 +9,7 @@ import {
 import { NabrilaRuntime } from '../runtime.ts';
 import type { OpenResult } from '../types.ts';
 import { flowHost } from './host.ts';
+import { Shipment } from './shipment.ts';
 import { replaySeconds, summarize } from './summary.ts';
 
 /** Time for the SDK's own button to leave the screen before the picture is taken. */
@@ -51,6 +52,8 @@ export async function openFlow(runtime: NabrilaRuntime): Promise<OpenResult> {
     if (gone()) return cancel();
     const seconds = replaySeconds(replay?.spanMs);
     const summary = summarize(snapshot.events, seconds, snapshot.context.keys());
+    const shipment = new Shipment(runtime, png, replay, snapshot);
+    let over = false;
     return await new Promise<OpenResult>((resolve) => {
       flowHost.present({
         runtime,
@@ -59,7 +62,11 @@ export async function openFlow(runtime: NabrilaRuntime): Promise<OpenResult> {
         imageUri: imageUri ?? null,
         summary,
         snapshot,
+        shipment,
         finish: (result) => {
+          if (over) return;
+          over = true;
+          shipment.dispose();
           runtime.paused = false;
           flowHost.close();
           resolve(result);

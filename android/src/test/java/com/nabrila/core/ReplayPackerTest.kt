@@ -1,5 +1,6 @@
 package com.nabrila.core
 
+import java.nio.ByteBuffer
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -112,6 +113,19 @@ class ReplayPackerTest {
       assertEquals("jpeg", points.getJSONObject(1).getString("format"))
       assertArrayEquals(frames[1].bytes, packed.blob.copyOfRange(100, 200))
     }
+  }
+
+  @Test
+  fun anEncoderWhosePlanesRunIntoEachOtherLeavesTheImages() {
+    val frames = listOf(frame(0, seed = 1), frame(1000, seed = 2))
+    val packed = ReplayPacker.pack(frames, 0, 100_000) { _, _, _, _ ->
+      val memory = ByteBuffer.allocate(32 * 32 * 2)
+      val same = YuvPlane(memory, 32, 1, top = 32)
+      YuvWriter(32, 32).write(IntArray(32 * 32) { 0xff0000 }, YuvPlane(memory, 32, 1), same, same)
+      byteArrayOf(1)
+    }!!
+    assertFalse(packed.isVideo)
+    assertArrayEquals(frames[0].bytes + frames[1].bytes, packed.blob)
   }
 
   @Test

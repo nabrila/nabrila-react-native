@@ -198,12 +198,14 @@ enum ScreenCapture {
     if let reason = notYet(looks, in: window, waits) { throw reason }
     var boxes = ScreenBoxes.masks(looks, whole: MaskWatcher.shared.isLit)
     if !waits && ScreenBoxes.movedAlone(looks) { boxes = boxes.map { $0.insetBy(dx: -movingRoom, dy: -movingRoom) } }
+    let nativeBoxes = ScreenBoxes.natives(looks)
     let now = PictureTime(sinceMs: epochMs())
     motion?.picturing()
-    let copy = try (copier ?? WindowCopier()).copy(window, over: Array(windows.dropFirst()), as: format)
+    let copy = try (copier ?? WindowCopier()).copy(
+      window, over: Array(windows.dropFirst()), hiding: boxes + nativeBoxes, as: format)
     return PendingShot(
       copy: copy, bounds: bounds, format: format, boxes: boxes,
-      nativeBoxes: ScreenBoxes.natives(looks), mark: nativeMark, time: motion?.pictured() ?? now)
+      nativeBoxes: nativeBoxes, mark: nativeMark, time: motion?.pictured() ?? now)
   }
 
   static func keyWindow() -> UIWindow? {

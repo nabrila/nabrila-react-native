@@ -213,10 +213,7 @@ export class NabrilaRuntime {
     this.deps.performance?.start();
     this.delivery.start({ wake: true });
     void this.restoreSavedEvents();
-    if (this.replayOn && this.deps.replayControl) {
-      this.replayStarted = true;
-      this.deps.replayControl.start();
-    }
+    this.startReplay();
     void this.config
       .apply(
         () => {
@@ -228,17 +225,21 @@ export class NabrilaRuntime {
         () => {
           if (this.disposed) return;
           this.replayOn = this.deps.replay !== null;
-          if (this.replayOn && this.deps.replayControl) {
-            if (this._paused) {
-              this.replayNeedsRestart = true;
-            } else {
-              this.replayStarted = true;
-              this.deps.replayControl.start();
-            }
-          }
+          this.startReplay();
         }
       )
       .catch(() => undefined);
+  }
+
+  /** Records from now on, or from when the report closes if there is one open. */
+  private startReplay(): void {
+    if (!this.replayOn || !this.deps.replayControl) return;
+    if (this._paused) {
+      this.replayNeedsRestart = true;
+    } else {
+      this.replayStarted = true;
+      this.deps.replayControl.start();
+    }
   }
 
   dispose(): void {

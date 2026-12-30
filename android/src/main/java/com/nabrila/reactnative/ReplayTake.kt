@@ -52,9 +52,12 @@ internal class ReplayTaker(
   private val lock = Any()
   /** The one that keeps the recording paused. A report is made at a time: a new one replaces it. */
   @Volatile private var current: FrozenReplay? = null
+  /** Between a freeze that began and its [current]: letting go of an older one resumes nothing. */
+  private var freezing = false
 
   /** Null, and recording goes on, when there is nothing to send. */
   fun freeze(originMs: Long): FrozenReplay? {
+    synchronized(lock) { freezing = true }
     recorder.pause()
     var kept = false
     try {
@@ -66,10 +69,11 @@ internal class ReplayTaker(
       val origin = if (originMs > 0) minOf(originMs, first) else first
       val (ref) = attachments.create("replay", "take")
       val frozen = FrozenReplay(ref, frames, origin, recorder.motionSince(origin, first), recorder.heldSince(origin, first))
-      current = frozen
+      synchronized(lock) { current = frozen }
       kept = true
       return frozen
     } finally {
+      synchronized(lock) { freezing = false }
       if (!kept) recorder.resume()
     }
   }
@@ -108,7 +112,7 @@ internal class ReplayTaker(
   fun release(ref: String) {
     val holds = synchronized(lock) {
       attachments.release(ref)
-      current.let { it == null || it.ref == ref }.also { if (it) current = null }
+      current.let { it == null || it.ref == ref }.also { if (it) current = null } && !freezing
     }
     if (holds) recorder.resume()
   }

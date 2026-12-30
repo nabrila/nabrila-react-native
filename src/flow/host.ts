@@ -2,6 +2,7 @@ import type { EventsSnapshot } from '../report.ts';
 import type { FrozenReplay, Screenshot } from '../core/index.ts';
 import type { NabrilaRuntime } from '../runtime.ts';
 import type { OpenResult } from '../types.ts';
+import type { Shipment } from './shipment.ts';
 import type { ReportSummary } from './summary.ts';
 
 /** One run of the report flow, from the capture to the close. */
@@ -15,7 +16,9 @@ export type FlowSession = {
   summary: ReportSummary;
   /** What happened up to the capture; the report says this and nothing from the flow itself. */
   snapshot: EventsSnapshot;
-  /** Closes the flow and resolves `Nabrila.open()`. */
+  /** The report on its way. It holds what was taken, also before there is a screen to close. */
+  shipment: Shipment;
+  /** Closes the flow, lets go of what was taken and resolves `Nabrila.open()`. Safe to repeat. */
   finish: (result: OpenResult) => void;
 };
 
@@ -28,6 +31,8 @@ export type HostState = {
 type Listener = () => void;
 
 let mounted = 0;
+/** Whether the screens of the session are, or were, mounted: from then on they end it. */
+let shown = false;
 let state: HostState = { capturing: false, session: null };
 const listeners = new Set<Listener>();
 
@@ -47,6 +52,10 @@ export const flowHost = {
     mounted++;
     return () => {
       mounted = Math.max(0, mounted - 1);
+      // A report whose scope left before its screens came would hold what was taken for ever.
+      setTimeout(() => {
+        if (mounted === 0 && !shown) state.session?.finish({ kind: 'cancelled' });
+      }, 0);
     };
   },
   isMounted: () => mounted > 0,
@@ -56,6 +65,13 @@ export const flowHost = {
   },
   getState: (): HostState => state,
   setCapturing: (capturing: boolean) => set({ capturing }),
-  present: (session: FlowSession) => set({ session, capturing: false }),
+  present(session: FlowSession): void {
+    shown = false;
+    set({ session, capturing: false });
+  },
+  /** The screens of the session are there. */
+  shown(): void {
+    shown = true;
+  },
   close: () => set({ session: null, capturing: false }),
 };

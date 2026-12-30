@@ -15,6 +15,9 @@ struct ViewBoxes {
 
   private let window: UIWindow
   private let screen: CALayer?
+  /// Whether the window is on screen at another size than its own, as when the phone is turned. Nobody knows
+  /// then where the edges are in a copy, nor what got past them: nothing is cut.
+  private let isTurning: Bool
   private var holes: [ObjectIdentifier: Hole] = [:]
   /// Where each view that was measured is, cut by nothing: by the model and, if it has one, on screen.
   private(set) var whole: [ObjectIdentifier: [HiddenPlace]] = [:]
@@ -22,6 +25,7 @@ struct ViewBoxes {
   init(_ window: UIWindow) {
     self.window = window
     screen = window.layer.presentation()
+    isTurning = ScreenTransition.isResized(window)
   }
 
   /// Where `view` is, or an `area` of it in its own points. Nil when nothing of it shows. A picture
@@ -91,7 +95,7 @@ struct ViewBoxes {
     guard let parent = view.superview, parent !== window else { return Hole() }
     if let known = holes[ObjectIdentifier(parent)] { return known }
     var hole = hole(around: parent)
-    if parent.clipsToBounds {
+    if parent.clipsToBounds && !isTurning {
       hole.model = hole.model.flatMap { shownPart(of: parent.convert(parent.bounds, to: window), in: $0) }
       if let screen, let shown = parent.layer.presentation() {
         hole.screen = hole.screen.flatMap { shownPart(of: shown.convert(shown.bounds, to: screen), in: $0) }

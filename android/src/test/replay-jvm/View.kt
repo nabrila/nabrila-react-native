@@ -36,3 +36,12 @@ class MotionEvent {
   }
   val actionMasked = ACTION_DOWN
 }
+
+/** A frame every 16 ms. */
+class Choreographer {
+  fun interface FrameCallback { fun doFrame(ns: Long) }
+  fun postFrameCallback(callback: FrameCallback) {
+    android.os.Handler(android.os.Looper).postDelayed({ callback.doFrame(0) }, 16)
+  }
+  companion object { @JvmStatic fun getInstance() = Choreographer() }
+}

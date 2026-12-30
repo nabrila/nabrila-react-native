@@ -45,7 +45,7 @@ private fun copyFailure(rejected: Boolean, persistent: Boolean = false) {
     it.run()
   }, SystemClock::uptimeMillis)
   recorder.start(ReplayConfig())
-  Handler.next()
+  while (capture.attempts == 0) Handler.next()
   check(capture.attempts == 1 && recorder.snapshot().isEmpty())
   capture.fail = persistent
   drain()

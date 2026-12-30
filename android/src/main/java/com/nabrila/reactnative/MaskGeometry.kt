@@ -3,6 +3,9 @@ package com.nabrila.reactnative
 /** The name an app gives a view (`nativeID` or `accessibilityLabel`) to hide it in captures. */
 internal const val MASK_NAME = "nabrila-mask"
 
+/** The `nativeID` of the screens of the report (`REPORT_ID` in JavaScript). */
+internal const val REPORT_NAME = "nabrila-report"
+
 /** A rectangle in pixels of the captured picture: left, top, right, bottom. */
 internal data class PixelRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
   val width get() = right - left

@@ -97,6 +97,10 @@ public final class NabrilaNative: NSObject {
   /// Pauses the recording and freezes what it kept, with a picture of this moment while the app is
   /// still what is on screen. Nil, and the recording goes on, when there is nothing. Never on main.
   private func freeze(_ originMs: Double) throws -> FrozenReplay? {
+    try taker.freezing { try freezeNow(originMs) }
+  }
+
+  private func freezeNow(_ originMs: Double) throws -> FrozenReplay? {
     // The disk is read here, off the main thread; with little left the report goes without video.
     let signals = DeviceSignals.read(directory: FileManager.default.temporaryDirectory)
     // Main only reads the view tree and draws the window; the masks and the JPEG of the frame
@@ -192,6 +196,9 @@ public final class NabrilaNative: NSObject {
   @objc public func stopReplay() {
     DispatchQueue.main.async { MainActor.assumeIsolated { self.recorder?.stop() } }
   }
+
+  /// The JavaScript is gone, maybe with a report open, and this object outlives it.
+  @objc public func forgetReplay() { taker.forget() }
 
   @objc public func replayAnswered() {
     DispatchQueue.main.async { MainActor.assumeIsolated { self.recorder?.answered() } }

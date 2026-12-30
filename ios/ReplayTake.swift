@@ -38,9 +38,18 @@ final class ReplayTaker: @unchecked Sendable {
   private let lock = NSLock()
   /// The one that keeps the recording paused. A report is made at a time: a new one replaces it.
   private var current: FrozenReplay?
+  /// Between a freeze that began and its `current`: letting go of an older one resumes nothing.
+  private var isFreezing = false
 
   init(attachments: Attachments) {
     self.attachments = attachments
+  }
+
+  /// Around everything a freeze does, from before the recording is paused.
+  func freezing<T>(_ work: () throws -> T) rethrows -> T {
+    locked { isFreezing = true }
+    defer { locked { isFreezing = false } }
+    return try work()
   }
 
   /// Nil when there is nothing to send. `motion` describes movement between frames and
@@ -86,8 +95,13 @@ final class ReplayTaker: @unchecked Sendable {
       try attachments.release(ref)
       guard current == nil || current?.ref == ref else { return false }
       current = nil
-      return true
+      return !isFreezing
     }
+  }
+
+  /// Lets go of a replay that nobody can ask for any more.
+  func forget() {
+    if let ref = locked({ current?.ref }) { _ = try? release(ref) }
   }
 
   private func locked<T>(_ work: () throws -> T) rethrows -> T {

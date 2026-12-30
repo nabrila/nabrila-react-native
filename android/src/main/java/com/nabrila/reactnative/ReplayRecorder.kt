@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
@@ -81,6 +82,8 @@ internal class ReplayRecorder(
   private var generation = 0L
   @Volatile private var adaptation: ReplayAdaptation? = null
   @Volatile private var paused = false
+  /** Counts what stopped the pictures, so that a [resume] asked for before it does nothing. */
+  private var pauses = 0
   @Volatile private var busy = false
   @Volatile private var dirty = true
   /** One more attempt for a failed copy, even if the app draws nothing else. Main thread. */
@@ -120,7 +123,6 @@ internal class ReplayRecorder(
     }
     adaptation = signals?.let { ReplayAdaptation(options.frameIntervalMs, it, clock, phone = phone, paces = paces) }
     adaptation?.let { inBackground { it.begin() } }
-    paused = false
     dirty = true
     retryCopy = false
     hold.clear()
@@ -133,7 +135,8 @@ internal class ReplayRecorder(
     // The first picture comes after a whole interval: the app is still opening.
     pace.asked(clock())
     look()
-    wake()
+    hush()
+    resume()
   }
 
   /** An activity came to the front, and it may not be the one that was there. */
@@ -167,6 +170,7 @@ internal class ReplayRecorder(
   private fun look() = capture.watch(activity())
 
   fun stop() {
+    hush()
     remember()
     config = null
     adaptation = null
@@ -189,22 +193,41 @@ internal class ReplayRecorder(
 
   /** Stops taking frames (while a report is open) and keeps them. */
   fun pause() {
-    paused = true
+    hush()
     handler.removeCallbacks(retry)
     spare.clear()
     motion.rest()
     remember()
   }
 
+  private fun hush() = synchronized(lock) {
+    pauses++
+    paused = true
+  }
+
+  /** Takes frames again, once the screens of the report are gone. */
   fun resume() {
-    paused = false
-    dirty = true
-    handler.post {
-      hold.clear()
-      frameAtMs = clock()
-      activity()?.window?.decorView?.let { motion.back(it, frameAtMs) }
-      wake()
+    val asked = synchronized(lock) { pauses }
+    handler.post { resumeWithoutReport(asked, clean = 0) }
+  }
+
+  /**
+   * The report is let go of before React Native takes its screens away, and a copy shows the last
+   * frame drawn: it takes a whole one without them, which is over when the second begins. Main thread.
+   */
+  private fun resumeWithoutReport(asked: Int, clean: Int) {
+    if (synchronized(lock) { asked != pauses }) return
+    val decor = activity()?.window?.decorView
+    if (clean < CLEAN_FRAMES) {
+      val next = if (decor != null && capture.showsReport(decor)) 0 else clean + 1
+      return Choreographer.getInstance().postFrameCallback { resumeWithoutReport(asked, next) }
     }
+    synchronized(lock) { if (asked == pauses) paused = false else return }
+    dirty = true
+    hold.clear()
+    frameAtMs = clock()
+    decor?.let { motion.back(it, frameAtMs) }
+    wake()
   }
 
   /**
@@ -454,6 +477,8 @@ internal class ReplayRecorder(
 
   private companion object {
     const val MIN_SIDE = 120
+    /** Looks at the screen, a frame apart, that have to find no report. */
+    const val CLEAN_FRAMES = 2
     const val MIN_INTERVAL_MS = 100L
   }
 }

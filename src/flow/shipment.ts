@@ -13,6 +13,8 @@ export type ShipmentOutcome = DeliveryOutcome | { kind: 'drawingLost' };
 export class Shipment {
   private pending: PendingReport | null = null;
   private burned: Screenshot | null = null;
+  private sending: Promise<unknown> = Promise.resolve();
+  private disposed = false;
 
   constructor(
     private readonly runtime: NabrilaRuntime,
@@ -26,7 +28,13 @@ export class Shipment {
    * `null` when there are none and the screenshot goes as captured. The report is never sent
    * without the drawings the person made: a block they put over something private must not be missing.
    */
-  async send(
+  send(input: ReportInput, burn: (() => Promise<Screenshot>) | null): Promise<ShipmentOutcome> {
+    const sending = this.sendNow(input, burn);
+    this.sending = sending;
+    return sending;
+  }
+
+  private async sendNow(
     input: ReportInput,
     burn: (() => Promise<Screenshot>) | null
   ): Promise<ShipmentOutcome> {
@@ -93,10 +101,17 @@ export class Shipment {
     }
   }
 
-  /** The flow closed: a report still waiting goes out later on its own, and the pictures are let go. */
+  /**
+   * The flow closed: a report still waiting goes out later on its own, and the pictures are let go,
+   * once the send that may be using them ends. Safe to repeat.
+   */
   dispose(): void {
-    this.runtime.delivery.release(this.pending);
-    for (const attachment of [this.png, this.burned, this.replay]) this.drop(attachment);
+    if (this.disposed) return;
+    this.disposed = true;
+    void this.sending.then(() => {
+      this.runtime.delivery.release(this.pending);
+      for (const attachment of [this.png, this.burned, this.replay]) this.drop(attachment);
+    });
   }
 
   private drop(attachment: { ref: string } | null): void {

@@ -25,6 +25,7 @@ import { markSent, quietly, sendWithQuickRetries } from './delivery-support.ts';
 import { NetworkWake } from './network-wake.ts';
 import { PlanHolds } from './plan-holds.ts';
 import {
+  askForRoom,
   storeKey,
   uploadReport,
   UploadException,
@@ -193,7 +194,11 @@ export class ReportDelivery {
   /** Records why `pending` did not go out, on disk and for the reports waiting with it. */
   private failed(pending: PendingReport, error: UploadException, early = false): Promise<void> {
     const { retryAfter, waitsForPlan } = error;
-    this.network.failed(pending, waitsForPlan ? null : retryAfter, early);
+    const limited = error.failure === 'rateLimited';
+    this.network.failed(pending, waitsForPlan ? null : retryAfter, { early, limited });
+    // Its turn came while the key was over its limit: it waits for room, not for a longer backoff.
+    if (limited && !early && pending.waitsForNetwork)
+      return pending.failed({ retryAfter: this.network.floorLeft(), early: true });
     const network = error.failure === 'network';
     return pending.failed({ retryAfter, waitsForPlan, network, early });
   }
@@ -302,6 +307,13 @@ export class ReportDelivery {
     const epoch = this.epoch;
     try {
       const config = { ...this.config, endpoint: pending.endpoint, appKey: pending.appKey };
+      if (this.network.mustAsk(pending.endpoint, early)) {
+        this.network.count();
+        await askForRoom(config);
+        if (this.closed || epoch !== this.epoch) return true;
+        this.network.hasRoom(pending.endpoint);
+      }
+      this.network.count();
       const result = await uploadReport(config, pending.sealed());
       if (epoch !== this.epoch) return true;
       this.options.onSent?.(result, pending.key, pending.endpoint, pending.appKey);

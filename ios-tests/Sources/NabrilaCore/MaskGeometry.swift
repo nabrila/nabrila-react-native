@@ -4,6 +4,9 @@ import Foundation
 /// The name an app gives a view (`nativeID` or `accessibilityLabel`) to hide it in captures.
 let maskName = "nabrila-mask"
 
+/// The `nativeID` of the screens of the report (`REPORT_ID` in JavaScript).
+let reportName = "nabrila-report"
+
 /// The scale of a capture: the screen's own, lowered so the longest side stays within `maxSide`
 /// pixels, never enlarged.
 func captureScale(size: CGSize, screenScale: CGFloat, maxSide: CGFloat) -> CGFloat {

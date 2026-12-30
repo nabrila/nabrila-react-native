@@ -14,6 +14,25 @@ struct ReplayConfig {
   var masks: MaskOptions { MaskOptions(text: maskAllText, images: maskAllImages) }
 }
 
+/// Calls `look` at every frame of the screen, for as long as it is kept.
+@MainActor
+private final class FrameLook {
+  private final class Target: NSObject {
+    let look: @MainActor () -> Void
+    init(_ look: @escaping @MainActor () -> Void) { self.look = look }
+    @MainActor @objc func framed() { look() }
+  }
+
+  private let link: CADisplayLink
+
+  init(_ look: @escaping @MainActor () -> Void) {
+    link = CADisplayLink(target: Target(look), selector: #selector(Target.framed))
+    link.add(to: .main, forMode: .common)
+  }
+
+  deinit { link.invalidate() }
+}
+
 /// Keeps the last moments of the app as small masked JPEGs, in memory. It copies the app's own
 /// window (`drawHierarchy`, through `ScreenCapture`), so the phone asks for no permission and
 /// nothing outside the app is seen. A change is checked once per interval while the app is active, and
@@ -40,6 +59,8 @@ final class ReplayRecorder {
   var windowCopies: Int { copier.copies }
   private var lastStamp: Int?
   private var paused = false
+  /// Looks at every frame for the screens of the report, until they are gone.
+  private var leavingReport: FrameLook?
   private var busy = false
   private var hold = TransitionHold(stepMs: 100, limitMs: 1500)
   private var retryPending = false
@@ -67,7 +88,6 @@ final class ReplayRecorder {
     config = options
     MaskWatcher.shared.start()
     store.reset(ReplayBuffer(maxFrames: options.maxFrames, maxBytes: options.maxMemoryBytes))
-    paused = false
     hold.clear()
     settledHadMasks = false
     lastStamp = nil
@@ -92,7 +112,7 @@ final class ReplayRecorder {
       guard let self, let mode = self.adaptation?.mode, far >= self.pace.listStep(mode) else { return }
       self.wish(for: \.unseen)
     }
-    motion.start(options.masks)
+    resume()
   }
 
   private func schedule(intervalMs: Int) {
@@ -114,6 +134,7 @@ final class ReplayRecorder {
   }
 
   func stop() {
+    leavingReport = nil
     adaptation?.save()
     adaptation = nil
     leaving.map(NotificationCenter.default.removeObserver)
@@ -135,7 +156,7 @@ final class ReplayRecorder {
   /// off the main thread, before `snapshot()`.
   func captureNow(_ done: @escaping @MainActor (PendingCapture?) -> Void) {
     let generation = store.currentGeneration()
-    guard let options = config, !ScreenCapture.isMoving else { return done(nil) }
+    guard let options = config, !ScreenCapture.isMoving, !Self.showsReport else { return done(nil) }
     snapshot(options, scale: adaptation?.mode.scale ?? 1, waits: false) { taken in
       guard let shot = try? taken.get(), !ScreenCapture.isMoving else { return done(nil) }
       done(PendingCapture(shot: shot, quality: CGFloat(options.imageQuality / 100), generation: generation))
@@ -153,15 +174,31 @@ final class ReplayRecorder {
   /// Stops taking frames (while a report is open) and keeps them.
   func pause() {
     paused = true
+    leavingReport = nil
     motion.rest()
     copier.rest()
     adaptation?.save()
   }
 
+  /// Takes frames again, once the screens of the report are gone. It is let go of before React Native
+  /// takes them away, and a copy shows the last frame drawn: a whole one has to go by without them,
+  /// which is over when the second begins.
   func resume() {
-    lastStamp = nil
-    paused = false
-    if let config { motion.start(config.masks) }
+    paused = true
+    var clean = 0
+    leavingReport = FrameLook { [weak self] in
+      guard let self else { return }
+      clean = Self.showsReport ? 0 : clean + 1
+      guard clean == 2 else { return }
+      self.leavingReport = nil
+      self.lastStamp = nil
+      self.paused = false
+      if let config = self.config { self.motion.start(config.masks) }
+    }
+  }
+
+  private static var showsReport: Bool {
+    ScreenCapture.keyWindow()?.windowScene?.windows.contains(where: ViewScan.showsReport) ?? false
   }
 
   /// The network just answered the app: what it draws next is worth a picture.
@@ -244,7 +281,7 @@ final class ReplayRecorder {
     let costMs = look.ms + pending.mainMs + again.ms
     pace.cost(costMs)
     onOwnWork(costMs)
-    if copier.choice.tells(pending.copy.way) { adaptation?.captured(costMs) }
+    if copier.choice.tells(pending.copy.way) { adaptation?.captured(costMs - copier.trialMs) }
     if left {
       skippedFrozen += 1
       return retry(afterMs: hold.retry(nowMs: uptimeMs()) ?? hold.stepMs)

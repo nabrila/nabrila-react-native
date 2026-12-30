@@ -103,8 +103,35 @@ function looksLikeSecret(text: string): boolean {
   const token =
     LONG_TOKEN.test(text) && !UUID.test(text) && HAS_DIGIT.test(text) && HAS_LETTER.test(text);
   const jwt = text.startsWith('eyJ') && text.includes('.');
-  return token || jwt || EMAIL_TEST.test(text) || AUTH_SCHEME_TEST.test(text);
+  return (
+    token || jwt || EMAIL_TEST.test(text) || AUTH_SCHEME_TEST.test(text) || dataUrlAt(text) >= 0
+  );
 }
+
+/**
+ * A `data:` URL inside a text, written as it is or percent-encoded: its header, and the file in it.
+ * Base64 goes on over line breaks (Android wraps it at 76 characters); any other file ends at a space
+ * or a quote or, when it is markup nobody encoded, with the line.
+ */
+const DATA_URL =
+  /(data(?::|%3a)[^,:\r\n"'<>]{0,250}?(?:;|%3b) ?base64 ?(?:,|%2c))(?:[\w+/=%\\-]+(?:\s+[\w+/=%\\-]{16,})*|(?:\s+[\w+/=%\\-]{16,})+)|(data(?::|%3a)[a-z][\w.+-]{0,63}(?:\\{0,3}\/|%2f)[\w.+-]{1,127}(?:(?:;|%3b)[^,:\r\n"'<>]{0,200}?)?(?:,|%2c))(?:[^\s"'<]+(?:<[^\r\n]*)?|<[^\r\n]*)/gi;
+
+/** The shortest text with one: `data:a/b,c`. */
+const MIN_DATA_URL = 10;
+
+/**
+ * Most texts have none: the pattern is only tried on one that may. This runs on every text, so one
+ * without `:` (`colon`) or `%` costs a single scan.
+ */
+const mayHoldDataUrl = (text: string, colon: boolean): boolean =>
+  text.length >= MIN_DATA_URL &&
+  ((colon && (text.includes('ata:') || text.includes('ATA:'))) ||
+    (text.includes('%') && (text.includes('ata%3') || text.includes('ATA%3'))));
+
+const dataUrlAt = (text: string): number =>
+  text.length >= MIN_DATA_URL && mayHoldDataUrl(text, text.includes(':'))
+    ? text.search(DATA_URL)
+    : -1;
 
 /**
  * A path segment that is a credential or a person, not a route: a JWT, a long mixed token (reset
@@ -112,6 +139,14 @@ function looksLikeSecret(text: string): boolean {
  */
 export function redactSegment(segment: string): string {
   return looksLikeSecret(decode(segment)) ? REDACTED : segment;
+}
+
+/** A path with those segments redacted. A `data:` URL in it has slashes of its own, so it ends there. */
+export function redactPath(path: string): string {
+  const segments = path.split('/').map(redactSegment);
+  const at = dataUrlAt(path);
+  if (at < 0) return segments.join('/');
+  return [...segments.slice(0, path.slice(0, at).split('/').length - 1), REDACTED].join('/');
 }
 
 /** `name=value` with the value redacted when the name is sensitive or the value carries PII/credentials. */
@@ -128,7 +163,7 @@ function redactPair(pair: string, query: boolean): string {
 }
 
 const DATA_SCHEME = /^\s*data:/i;
-const MEDIA_TYPE = /^[\w.+-]+\/[\w.+-]+/;
+const MEDIA_TYPE = /^[\w.+-]+\/[\w.+-]+(?=;|$)/;
 
 /**
  * A `data:` URL is the file itself (a photo, with where it was taken): only its type is kept.
@@ -150,8 +185,7 @@ export function sanitizeUrl(url: string): string {
   if (data) return sanitizeDataUrl(url, data[0].length);
   const parsed = parseUrl(url);
   if (!parsed) return redactText(url);
-  const path = parsed.path.split('/').map(redactSegment).join('/');
-  const base = `${originOf(parsed)}${path}`;
+  const base = `${originOf(parsed)}${redactPath(parsed.path)}`;
   if (parsed.query === null) return base;
   const query = parsed.query
     .split('&')
@@ -162,7 +196,7 @@ export function sanitizeUrl(url: string): string {
 
 function sanitizeUrlText(value: string): string {
   const trimmed = value.trim();
-  if (parseUrl(trimmed)) return sanitizeUrl(trimmed);
+  if (DATA_SCHEME.test(trimmed) || parseUrl(trimmed)) return sanitizeUrl(trimmed);
   // Protocol-relative redirects (`Location: //user:pass@host/cb?code=...#tok=...`) must parse authority so userinfo is stripped.
   if (trimmed.startsWith('//')) {
     const prefix = 'https:';
@@ -209,6 +243,7 @@ export function sanitizeHeaders(
 }
 
 const COOKIE = /cookie/i;
+const AUTHORIZATION = /authorization$/i;
 
 const AUTH_SCHEME = /\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]{8,}=*/gi;
 const AUTH_HINT = /(?:bearer|basic)\s/i;
@@ -219,6 +254,8 @@ const AUTH_HINT = /(?:bearer|basic)\s/i;
  * JWT holds a dot.
  */
 const JWT_OR_RUN = /\beyJ[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*)+)?/g;
+/** A JWT right after a line break, in JSON read as text: the `n` of the break is stuck to it. */
+const ESCAPED_JWT = /(?<=\\[bfnrt])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*)+/g;
 const redactJwt = (run: string): string => (run.includes('.') ? REDACTED : run);
 
 const isPairWs = (c: number): boolean => c === 0x20 || (c >= 0x09 && c <= 0x0d) || c === 0xa0;
@@ -239,6 +276,7 @@ const isBareStop = (c: number): boolean =>
   c === 0x7d /* } */ ||
   c === 0x5d; /* ] */
 
+const isSeparator = (c: number): boolean => c === 0x3a /* : */ || c === 0x3d; /* = */
 const isQuote = (c: number): boolean => c === 0x22 /* " */ || c === 0x27; /* ' */
 const isOpener = (c: number): boolean => c === 0x5b /* [ */ || c === 0x7b; /* { */
 
@@ -304,17 +342,145 @@ function scanNestedEnd(text: string, start: number, depth: number): number {
   return text.length;
 }
 
+/** A part of the text to hide, the quote it opened with, and whether it is the rest of a line. */
+type Range = { start: number; end: number; wrap: string; line?: boolean };
+
+/**
+ * What else to hide after a value, from `at`: the value of `name`, a sensitive name that was read as a
+ * value, and the rest of the line when it is an authorization. With no name, only the line.
+ */
+type Tail = { at: number; name: string };
+
+/**
+ * The sensitive name that ends the value from `start` to `valEnd`, or ''. After `token:` with nothing
+ * in it, `password:` of the next line is read as its value: what follows is still a password.
+ */
+function nameAtEnd(text: string, start: number, valEnd: number): string {
+  let end = valEnd;
+  if (!isSeparator(text.charCodeAt(end - 1))) {
+    let after = valEnd;
+    while (isPairWs(text.charCodeAt(after))) after++;
+    if (!isSeparator(text.charCodeAt(after))) return '';
+  }
+  for (; end > start; end--) {
+    const c = text.charCodeAt(end - 1);
+    if (!isSeparator(c) && !isQuote(c) && c !== 0x5c /* \ */) break;
+  }
+  let from = end;
+  while (from > start && end - from < 64 && isNameChar(text.charCodeAt(from - 1))) from--;
+  const name = text.slice(from, end);
+  return name.length >= 2 && isSensitiveName(name) ? name : '';
+}
+
+/** Where the value of `name` with no quotes that begins at `start` ends. */
+function scanPlainEnd(text: string, start: number, name: string): number {
+  let end = scanBareEnd(text, start);
+  // One cookie after another: `Cookie: theme=dark; sid=abc`.
+  while (text.charCodeAt(end) === 0x3b /* ; */ && COOKIE.test(name)) {
+    do end++;
+    while (isPairWs(text.charCodeAt(end)));
+    end = scanBareEnd(text, end);
+  }
+  return end;
+}
+
+/** Where the value of `name` that begins at `start` ends, whatever its shape. */
+function scanValueEnd(text: string, start: number, name: string): number {
+  if (isOpener(text.charCodeAt(start))) return scanNestedEnd(text, start, 0);
+  let open = start;
+  while (text[open] === '\\') open++;
+  if (!isQuote(text.charCodeAt(open))) return scanPlainEnd(text, start, name);
+  const end = scanQuotedEnd(text, open, depthOf(text, open, start));
+  return end < 0 ? scanBareEnd(text, open + 1) : end;
+}
+
+function scanLineEnd(text: string, start: number): number {
+  let end = start;
+  while (end < text.length && text[end] !== '\r' && text[end] !== '\n') end++;
+  return end;
+}
+
+/** Adds what the `tails` hide to `ranges`. One that starts inside another still hides its line. */
+function addTails(text: string, tails: Tail[], ranges: Range[]): void {
+  tails.sort((a, b) => a.at - b.at);
+  let hidden = 0;
+  let lineStart = 0;
+  let lineEnd = -1;
+  for (const { at, name } of tails) {
+    let end = at;
+    if (name !== '' && at >= hidden) {
+      let start = at;
+      while (isPairWs(text.charCodeAt(start)) || isSeparator(text.charCodeAt(start))) start++;
+      const valEnd = start < text.length ? scanValueEnd(text, start, name) : start;
+      if (valEnd > start) {
+        ranges.push({ start, end: valEnd, wrap: '' });
+        hidden = end = valEnd;
+      }
+    }
+    if (name !== '' && !AUTHORIZATION.test(name)) continue;
+    // Many can share a line: its end is looked for once.
+    if (end < lineStart || end > lineEnd) lineEnd = scanLineEnd(text, end);
+    lineStart = end;
+    if (lineEnd > end) ranges.push({ start: end, end: lineEnd, wrap: '', line: true });
+  }
+}
+
+/**
+ * `text` without its `ranges`: those that touch are one. A hidden line with a value that ends on a later
+ * one goes on to the end of that one.
+ */
+function hideRanges(text: string, ranges: readonly Range[]): string {
+  let out = '';
+  let from = 0;
+  let inLine = false;
+  for (const { start, end, wrap, line = false } of ranges) {
+    if (start > from) {
+      out += text.slice(from, start) + wrap + REDACTED + wrap;
+      from = end;
+      inLine = line;
+    } else {
+      inLine ||= line;
+      if (end > from) from = inLine ? scanLineEnd(text, end) : end;
+    }
+  }
+  return out + text.slice(from);
+}
+
 /**
  * Linear O(N) redaction of the values in `name=value`, `name: value` and `"name": "value"`, anchored on
  * `:` and `=`. What the value of any other name holds is read too: a URL, or JSON kept as text. Returns
- * `text` untouched with zero allocations when nothing changes. With `truncated`, a sensitive value whose
- * closing quote was cut off is redacted to the end.
+ * `text` untouched when nothing changes. With `truncated`, a sensitive value whose closing quote was cut
+ * off is redacted to the end.
  */
 function redactPairs(text: string, truncated: boolean): string {
+  const ranges: Range[] = [];
+  const tails: Tail[] = [];
+  const listed = scanPairs(text, truncated, false, ranges, tails);
+  if (ranges.length === 0) return text;
+  // After `authorization: {…}` the scan can go on from the `}` or from the next line, and each finds
+  // pairs that the other reads as part of a value. What either one finds is hidden.
+  if (listed) scanPairs(text, truncated, true, ranges, tails);
+  if (tails.length > 0) {
+    addTails(text, tails, ranges);
+    ranges.sort((a, b) => a.start - b.start || b.wrap.length - a.wrap.length);
+  }
+  return hideRanges(text, ranges);
+}
+
+/**
+ * Finds the values that {@link redactPairs} hides. True when one is the list or object of an
+ * authorization; with `byLine`, such a value is its line.
+ */
+function scanPairs(
+  text: string,
+  truncated: boolean,
+  byLine: boolean,
+  ranges: Range[],
+  tails: Tail[]
+): boolean {
   const n = text.length;
   let cursor = 0;
-  let outStart = 0;
-  let out = '';
+  let anyListed = false;
   let nextColon = text.indexOf(':', 0);
   let nextEq = text.indexOf('=', 0);
   while (cursor < n) {
@@ -343,8 +509,9 @@ function redactPairs(text: string, truncated: boolean): string {
     const opened =
       !isQuote(quote) || (nameStart > cursor && text.charCodeAt(nameStart - 1) === quote);
     cursor = sep + 1;
-    if (nameEnd - nameStart < 2 || !opened || !isSensitiveName(text.slice(nameStart, nameEnd)))
-      continue;
+    if (nameEnd - nameStart < 2 || !opened) continue;
+    const name = text.slice(nameStart, nameEnd);
+    if (!isSensitiveName(name)) continue;
 
     let valStart = cursor;
     while (valStart < n && isPairWs(text.charCodeAt(valStart))) valStart++;
@@ -358,6 +525,7 @@ function redactPairs(text: string, truncated: boolean): string {
     while (open < n && text.charCodeAt(open) === 0x5c /* \ */) open++;
     let valEnd: number;
     let wrap = '';
+    let listed = false;
     if (isQuote(text.charCodeAt(open))) {
       wrap = text.slice(valStart, open + 1);
       valEnd = scanQuotedEnd(text, open, depthOf(text, open, valStart));
@@ -366,41 +534,37 @@ function redactPairs(text: string, truncated: boolean): string {
         valEnd = open + 1;
         while (valEnd < n && !isBareStop(text.charCodeAt(valEnd))) valEnd++;
       }
-    } else if (isOpener(text.charCodeAt(valStart))) {
+    } else if (isOpener(text.charCodeAt(valStart)) && !(byLine && AUTHORIZATION.test(name))) {
       valEnd = scanNestedEnd(text, valStart, depth);
-    } else if (/authorization$/i.test(text.slice(nameStart, nameEnd))) {
+      listed = AUTHORIZATION.test(name);
+    } else if (AUTHORIZATION.test(name)) {
       // Digest and custom schemes can contain spaces, quotes and commas.
-      valEnd = valStart;
-      while (valEnd < n && text[valEnd] !== '\r' && text[valEnd] !== '\n') valEnd++;
+      valEnd = scanLineEnd(text, valStart);
     } else {
-      valEnd = scanBareEnd(text, valStart);
-      // One cookie after another: `Cookie: theme=dark; sid=abc`.
-      while (
-        text.charCodeAt(valEnd) === 0x3b /* ; */ &&
-        COOKIE.test(text.slice(nameStart, nameEnd))
-      ) {
-        do valEnd++;
-        while (isPairWs(text.charCodeAt(valEnd)));
-        valEnd = scanBareEnd(text, valEnd);
-      }
+      valEnd = scanPlainEnd(text, valStart, name);
       // The backslashes before a quote are of that quote.
       if (isQuote(text.charCodeAt(valEnd))) {
         valEnd = Math.max(valStart, openingOf(valEnd, depthOf(text, valEnd, valStart)));
       }
     }
     if (valEnd <= valStart + wrap.length) continue;
-    out += text.slice(outStart, valStart) + wrap + REDACTED + wrap;
-    outStart = valEnd;
+    ranges.push({ start: valStart, end: valEnd, wrap });
+    if (listed) {
+      anyListed = true;
+      tails.push({ at: valEnd, name: '' });
+    } else {
+      const next = nameAtEnd(text, valStart, valEnd);
+      if (next !== '') tails.push({ at: valEnd, name: next });
+    }
     cursor = valEnd;
   }
-  if (outStart === 0) return text;
-  return out + text.slice(outStart);
+  return anyListed;
 }
 
 /**
  * Redacts what looks like a secret in free text (a log line, a body that is not JSON): `Bearer …`
- * and `Basic …` credentials, JWTs, emails, and the value of any `name=value` or `name: value`
- * whose name is sensitive.
+ * and `Basic …` credentials, JWTs, emails, the value of any `name=value` or `name: value` whose
+ * name is sensitive, and the file in a `data:` URL.
  */
 export function redactText(text: string): string {
   return redact(text, false);
@@ -412,10 +576,14 @@ function redact(text: string, truncated: boolean): string {
   if (out.length >= 14 && AUTH_HINT.test(out)) {
     out = out.replace(AUTH_SCHEME, (_all, scheme: string) => `${scheme} ${REDACTED}`);
   }
-  if (out.includes('eyJ')) out = out.replace(JWT_OR_RUN, redactJwt);
-  if (out.includes(':') || out.includes('=')) out = redactPairs(out, truncated);
+  const token = out.includes('eyJ');
+  if (token) out = out.replace(JWT_OR_RUN, redactJwt);
+  const colon = out.includes(':');
+  if (colon || out.includes('=')) out = redactPairs(out, truncated);
   if (out.includes('@')) out = out.replace(EMAIL, REDACTED);
-  return out;
+  if (mayHoldDataUrl(out, colon)) out = out.replace(DATA_URL, `$1$2${REDACTED}`);
+  // Last, as the pairs above are read differently after a value that is already redacted.
+  return token && out.includes('\\') ? out.replace(ESCAPED_JWT, REDACTED) : out;
 }
 
 /** The end of the longest head of `text` within `limit` that does not split a token. */
@@ -529,6 +697,13 @@ function redactJsonPairs(text: string): string {
   return out;
 }
 
+/**
+ * A JSON key as a preview shows it. One of letters, digits, `_` and `-` holds nothing to redact, and
+ * neither does one shorter than `id=1`.
+ */
+const redactKey = (key: string): string =>
+  key.length < 4 || /^[\w-]*$/.test(key) ? key : redactText(key);
+
 const looksLikeForm = (text: string): boolean => text.includes('=') && !/\s/.test(text);
 
 /**
@@ -551,7 +726,7 @@ function redactedJson(root: unknown): string {
       let comma = '';
       for (const key of Object.keys(value)) {
         if (out.length > MAX_BODY_PREVIEW) break;
-        out += `${comma}${JSON.stringify(key)}:`;
+        out += `${comma}${JSON.stringify(redactKey(key))}:`;
         comma = ',';
         if (isSensitiveName(key)) out += JSON.stringify(REDACTED);
         else write((value as Record<string, unknown>)[key]);
